@@ -1,0 +1,140 @@
+//! The operating system: the media session (what's playing) and HTTP. Sunrise has no host API for either yet
+//! (MISSING-APIS.md, Sunny Lyrics), so the mod talks to the OS itself, on its own threads, never the game thread.
+
+#[cfg(windows)]
+mod win;
+#[cfg(not(windows))]
+mod unix;
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// What the media session reports (spec 01 "Now playing").
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NowPlaying {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_ms: i64,
+    pub position_ms: i64,
+    /// Unix ms at which `position_ms` was true.
+    pub sampled_at: i64,
+    pub playing: bool,
+    pub rate: f64,
+    pub app: String,
+    /// Three colours from the album art (spec 06), when the session has a picture.
+    pub palette: Option<[u32; 3]>,
+    /// The album art, [`ART_SIZE`] square, RGBA row by row (the now-playing card's cover).
+    pub art: Option<std::sync::Arc<Vec<u8>>>,
+}
+
+/// The album art's side in pixels.
+pub const ART_SIZE: u32 = 64;
+
+/// Why there is no song.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MediaError {
+    /// No session, or nothing playing in it.
+    Nothing,
+    /// The OS has no media session support we can use (macOS, or Linux without playerctl).
+    Unsupported(&'static str),
+}
+
+pub fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+/// Read the current media session. Blocking; call from a worker thread.
+pub fn poll_media() -> Result<NowPlaying, MediaError> {
+    #[cfg(windows)]
+    let r = win::poll_media();
+    #[cfg(not(windows))]
+    let r = unix::poll_media();
+    // Kopuz's own API when the media session shows nothing (macOS, Linux without playerctl), spec 08.
+    match r {
+        Ok(np) => Ok(np),
+        Err(e) => crate::kopuz::now_playing().ok_or(e),
+    }
+}
+
+/// A friendly name for a media-session app id (`logic::apps`).
+pub fn app_name(app: &str) -> String {
+    crate::logic::apps::app_label(app).0
+}
+
+/// An HTTP request (no cookies, no disk cache).
+#[derive(Clone, Debug, Default)]
+pub struct Request {
+    pub method: &'static str,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    /// (content type, body).
+    pub body: Option<(String, String)>,
+}
+
+/// A finished request: status, body and the `Retry-After` header in seconds, if any.
+pub struct Response {
+    pub status: u16,
+    pub body: String,
+    pub retry_after: Option<u64>,
+}
+
+/// Send `req`, giving up after `timeout`. Blocking; call from a worker thread.
+pub fn request(req: Request, timeout: Duration) -> Result<Response, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    // The request runs on its own thread so a stuck connection can't hold the caller past the timeout.
+    let _ = std::thread::Builder::new().name("sunnylyrics-http".into()).spawn(move || {
+        #[cfg(windows)]
+        let r = win::request(&req);
+        #[cfg(not(windows))]
+        let r = unix::request(&req);
+        let _ = tx.send(r);
+    });
+    rx.recv_timeout(timeout).map_err(|_| "timed out".to_string())?
+}
+
+/// GET `url` with our User-Agent.
+pub fn http_get(url: &str, user_agent: &str, timeout: Duration) -> Result<Response, String> {
+    request(Request { method: "GET", url: url.to_string(), headers: vec![("User-Agent".into(), user_agent.to_string())], body: None }, timeout)
+}
+
+/// Open `url` in the player's web browser.
+pub fn open_url(url: &str) {
+    #[cfg(windows)]
+    let _ = std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn();
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("open").arg(url).spawn();
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let _ = std::process::Command::new("xdg-open").arg(url).spawn();
+}
+
+/// Open `dir` in the OS file manager.
+pub fn open_folder(dir: &std::path::Path) {
+    let _ = std::fs::create_dir_all(dir);
+    #[cfg(windows)]
+    let cmd = "explorer";
+    #[cfg(target_os = "macos")]
+    let cmd = "open";
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let cmd = "xdg-open";
+    let _ = std::process::Command::new(cmd).arg(dir).spawn();
+}
+
+/// A player control (spec 09 "Player controls").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Control {
+    Previous,
+    PlayPause,
+    Next,
+    /// Move by this many ms (negative = back).
+    SeekBy(i64),
+}
+
+/// Send `c` to the current media session on a worker thread (never the game thread).
+pub fn control(c: Control) {
+    let _ = std::thread::Builder::new().name("sunnylyrics-control".into()).spawn(move || {
+        #[cfg(windows)]
+        win::control(c);
+        #[cfg(not(windows))]
+        unix::control(c);
+    });
+}

@@ -1,0 +1,174 @@
+//! Sunny Lyrics for Sunrise: the synced lyrics of the song you're listening to, on the HUD and out in the world.
+//!
+//! Clean-room design (`../spec`). `logic` holds the rules with their tests, `platform` talks to the OS (media
+//! session, HTTP), `engine` follows the song and its lyrics on worker threads, and `game` is the Sunrise side.
+
+// `sunnylyrics_nametag_scale` (RUSTFLAGS=--cfg sunnylyrics_nametag_scale) turns on scaled world labels once the pinned
+// SDK has `NameTagOptions::with_scale` (sunrise#6143); native mods may not declare Cargo features.
+// `sunnylyrics_posed_text` (--cfg sunnylyrics_posed_text) draws Scene rows with posed world text
+// (`WorldDrawContext::text`, sunrise#6173) once the pinned SDK has it.
+#![allow(unexpected_cfgs)]
+
+pub mod engine;
+pub mod kopuz;
+mod game;
+pub mod logic;
+pub mod platform;
+pub mod spotify;
+
+use mod_api::*;
+
+#[derive(Default)]
+struct Mod;
+
+fn snap(host: &dyn ClientHost) -> (std::sync::Arc<game::settings::Cfg>, engine::Snap) {
+    let cfg = game::settings::cached(host);
+    let snap = engine::snap(cfg.engine.offset_ms);
+    (cfg, snap)
+}
+
+/// Opt-in timing of the mod's per-frame and per-tick hooks (`SUNNYLYRICS_PERF=1` in the game's environment): every
+/// 1000 frames the game log gets the mean µs per call of each, for the 0.1 ms budget check. Off, it costs one
+/// relaxed load per hook.
+mod perf {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    pub static GUI: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+    pub static WORLD: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+    pub static TICK: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+    /// Text draws issued since the last log line.
+    pub static DRAWS: AtomicU64 = AtomicU64::new(0);
+    static LOGGED: AtomicBool = AtomicBool::new(false);
+
+    pub fn on() -> bool {
+        *ON.get_or_init(|| std::env::var_os("SUNNYLYRICS_PERF").is_some())
+    }
+
+    /// Run `f`, adding its time to `slot` when timing is on.
+    pub fn time<R>(slot: &[AtomicU64; 2], f: impl FnOnce() -> R) -> R {
+        if !on() {
+            return f();
+        }
+        let t = std::time::Instant::now();
+        let r = f();
+        slot[0].fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
+        let n = slot[1].fetch_add(1, Relaxed) + 1;
+        if std::ptr::eq(slot, &GUI) && n.is_multiple_of(1000) && !LOGGED.swap(true, Relaxed) {
+            let us = |s: &[AtomicU64; 2]| {
+                let (ns, k) = (s[0].swap(0, Relaxed), s[1].swap(0, Relaxed));
+                if k == 0 { 0.0 } else { ns as f64 / k as f64 / 1000.0 }
+            };
+            let draws = DRAWS.swap(0, Relaxed) as f64 / n as f64;
+            eprintln!("sunnylyrics perf: gui {:.1} us/frame, world {:.1} us/frame, tick {:.1} us/tick, {draws:.0} text draws/frame", us(&GUI), us(&WORLD), us(&TICK));
+            LOGGED.store(false, Relaxed);
+        }
+        r
+    }
+}
+
+impl Mod {
+    fn gui(host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
+        let (cfg, snap) = snap(host);
+        // The now-playing card shows even with the lyrics hidden.
+        game::hud::draw_corner(host, event.draw, &cfg, &snap);
+        if !game::visible() || (cfg.hide_paused && game::idle(&snap)) {
+            return;
+        }
+        game::hud::draw(host, event.draw, &cfg, &snap);
+    }
+
+    fn world(host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {
+        game::world::track_camera(event.view);
+        let (cfg, snap) = snap(host);
+        let shown = game::visible() && !(cfg.hide_paused && game::idle(&snap));
+        if cfg.style == logic::style::Style::Scene {
+            game::scene::draw(event.view, event.draw, &cfg, &snap, shown && cfg.show != game::settings::Where::Hud);
+        } else {
+            game::world::draw(event.view, event.draw, &cfg, &snap, shown);
+        }
+    }
+}
+
+/// Count text draws for the perf log (only when `SUNNYLYRICS_PERF` is set).
+pub(crate) fn perf_count(n: u64) {
+    if perf::on() {
+        perf::DRAWS.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[mod_api::sunrise_mod]
+impl Hooks for Mod {
+    fn register(&self, r: &mut dyn Registrar, _cx: &RegistrationContext) {
+        game::register(r);
+    }
+
+    fn client_tick_post(&self, host: &mut dyn ClientHost, _event: &mut ClientTickPostEvent) {
+        perf::time(&perf::TICK, || game::client_tick(host));
+    }
+
+    fn render_gui_post(&self, host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
+        perf::time(&perf::GUI, || Self::gui(host, event));
+    }
+
+    fn submit_custom_geometry(&self, host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {
+        perf::time(&perf::WORLD, || Self::world(host, event));
+    }
+
+    fn music(&self, host: &dyn ClientHost, event: &mut MusicEvent<'_>) {
+        game::music(host, event.music, &mut event.volume);
+    }
+
+    fn screen_init_post(&self, host: &dyn ClientHost, event: &mut ScreenInitPostEvent<'_>) {
+        if game::panel::is_ours(event.screen) {
+            game::panel::init(host, event.screen, event.widgets);
+        }
+    }
+
+    fn screen_mouse_button_pressed_pre(&self, _host: &dyn ClientHost, event: &mut ScreenMouseButtonPressedPreEvent<'_>) -> Flow {
+        if event.button == 0 && game::panel::is_ours(event.screen) && game::panel::picker_mouse(event.screen) {
+            return Flow::Cancel;
+        }
+        Flow::Continue
+    }
+
+    fn screen_mouse_dragged_pre(&self, _host: &dyn ClientHost, event: &mut ScreenMouseDraggedPreEvent<'_>) -> Flow {
+        if event.button == 0 && game::panel::is_ours(event.screen) && game::panel::picker_mouse(event.screen) {
+            return Flow::Cancel;
+        }
+        Flow::Continue
+    }
+
+    fn screen_render_background(&self, host: &dyn ClientHost, event: &mut ScreenRenderBackgroundEvent<'_>) {
+        if game::panel::is_ours(event.screen) {
+            let (cfg, snap) = snap(host);
+            game::panel::draw(host, event.draw, event.screen, &snap, &cfg);
+        }
+    }
+
+    fn client_resources_reloaded(&self, _context: &dyn ClientReloadHost, _event: &mut ClientResourcesReloadedEvent) {
+        game::forget_lang();
+    }
+
+    // ---- Listening party (spec 04) ----
+
+    fn server_starting(&self, _host: &mut dyn ServerHost, _event: &mut ServerStartingEvent) {
+        game::party::server_starting();
+    }
+
+    fn player_logged_in(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedInEvent<'_>) {
+        game::party::logged_in(host, event.player, event.name);
+    }
+
+    fn player_logged_out(&self, host: &mut dyn ServerHost, event: &mut PlayerLoggedOutEvent<'_>) {
+        game::party::logged_out(host, event.player);
+    }
+
+    fn client_player_logging_out(&self, _host: &mut dyn ClientHost, _event: &mut ClientPlayerLoggingOutEvent) {
+        game::party::logging_out();
+    }
+
+    /// Leaving the game: stop the poller and forget the cache (spec 01 "Cache").
+    fn client_stopping(&self, _host: &mut dyn ClientHost, _event: &mut ClientStoppingEvent) {
+        engine::shutdown();
+    }
+}

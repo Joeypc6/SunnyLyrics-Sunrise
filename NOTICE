@@ -1,0 +1,11 @@
+Sunny Lyrics
+Copyright Joeypc6. PolyForm Shield 1.0.0 with the Sunrise Additional Terms 1.0 (LICENSE.txt).
+
+Cat art by xmilon (Sunrise team), from Sunrise (The Sunrise contributors), used with permission.
+  assets/sunnylyrics/textures/gui/cat/*.png are rendered from the Sunrise launcher's cat (src/cat.rs, ported from
+  sunrise-org/sunny frontend/site/art/cat.ts).
+  Required Notice: Copyright The Sunrise contributors (https://github.com/sunrise-org/sunrise-launcher)
+  Licence: PolyForm Shield 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
+
+Kopuz support follows Kopuz's public API description (https://github.com/Kopuz-org/kopuz, EUPL-1.2). No Kopuz code is
+included.

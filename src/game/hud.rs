@@ -1,0 +1,726 @@
+//! The HUD ribbon (spec 02 "The HUD ribbon"): previous, current (karaoke-filled) and next line on a soft panel,
+//! sliding up on each line, with the song chip and status messages.
+
+use super::settings::{Anchor, Cfg, Corner, Layout, Where};
+use super::theme;
+use crate::engine::{Snap, Status, Track};
+use crate::logic::style::{self, Style};
+use crate::logic::{ease_out, karaoke};
+use mod_api::*;
+use std::sync::Mutex;
+
+const SLIDE_MS: f32 = 220.0;
+const LINE_H: f32 = 10.0;
+
+struct Anim {
+    /// The active word (line, row, word) and since when (wall ms), for the pop.
+    word: Option<(Option<usize>, usize, Option<usize>)>,
+    word_since: i64,
+    epoch: u64,
+    /// The line index shown and when it became current (wall ms).
+    index: Option<usize>,
+    changed_at: i64,
+    slide: bool,
+    /// Eased panel width.
+    width: f32,
+}
+
+static ANIM: Mutex<Anim> = Mutex::new(Anim { word: None, word_since: 0, epoch: u64::MAX, index: None, changed_at: 0, slide: false, width: 0.0 });
+
+fn argb(rgb: u32, alpha: f32) -> u32 {
+    ((alpha.clamp(0.0, 1.0) * 255.0).round() as u32) << 24 | (rgb & 0xFF_FFFF)
+}
+
+/// A lyric line's width (unscaled): Arabic-script lines are laid out by the mod (`logic::arabic`), the rest by the font.
+pub fn line_width(d: &dyn DrawContext, text: &str) -> f32 {
+    laid(d, text).0
+}
+
+/// A line's width and, for lines the mod lays out, the strings to draw: computed once per text (the 0.1 ms frame
+/// budget: no layout or font measuring on the per-frame path).
+/// Width, the glyph pieces, and (when it can be) the whole line as one string in the mod's kerning font.
+type Laid = (f32, Option<Vec<(String, f32)>>, Option<Text>);
+static LAID: crate::logic::arabic::Memo<String, Laid> = crate::logic::arabic::Memo::new(256);
+
+fn laid(d: &dyn DrawContext, text: &str) -> std::sync::Arc<Laid> {
+    use crate::logic::arabic as a;
+    LAID.get(text.to_string(), || match a::laid_out(text, usize::MAX, |s| d.text_width(s)) {
+        Some((w, pieces)) => {
+            let one = a::kerned_logical(text, usize::MAX).or_else(|| a::kerned(&pieces, |s| d.text_width(s))).map(|k| {
+                let mut st = mod_api::text::TextStyle::default();
+                st.font = Some(a::KERN_FONT.to_string());
+                Text::literal(k).with_style(st)
+            });
+            (w, Some(pieces), one)
+        }
+        None => (d.text_width(text), None, None),
+    })
+}
+
+/// Draw a lyric line. Arabic-script, Indic and Thai lines are laid out by the mod (`logic::arabic::shaped`) and drawn
+/// glyph by glyph from the font's own metrics: joined letters touch, marks sit on their letter, the Hindi ि comes
+/// first (2026-11-28 user test: "gaps between letters"). Others go to the font as one string.
+pub fn draw_line(d: &mut dyn DrawContext, text: &str, at: [f32; 2], scale: f32, argb: u32, shadow: bool) {
+    let l = laid(&*d, text);
+    // One draw for the whole line in the kerning font, scaled about its top left.
+    if let Some(t) = &l.2 {
+        let ops = [mod_api::client::hud_layout::PoseOp::Translate(at[0], at[1]), mod_api::client::hud_layout::PoseOp::Scale(scale, scale)];
+        let drawn = d.draw_gui(&mut |c: &mut dyn GuiCanvas| c.scope(&ops, None, &mut |c: &mut dyn GuiCanvas| c.text(t, [0.0, 0.0], argb, shadow)));
+        if drawn.is_ok() {
+            crate::perf_count(1);
+            return;
+        }
+    }
+    let Some(pieces) = &l.1 else {
+        crate::perf_count(1);
+        d.text_scaled(text, at, scale, argb, shadow);
+        return;
+    };
+    crate::perf_count(pieces.len() as u64);
+    for (s, x) in pieces {
+        d.text_scaled(s, [at[0] + x * scale, at[1]], scale, argb, shadow);
+    }
+}
+
+static WRAPPED: crate::logic::arabic::Memo<(String, u32, u32), Vec<String>> = crate::logic::arabic::Memo::new(256);
+
+/// Word-wrap `text` at `max` px (unscaled width × `scale`) into at most 2 rows, cutting the rest with "…". Memoized
+/// per text, scale and width.
+pub fn wrap(d: &dyn DrawContext, text: &str, scale: f32, max: f32) -> std::sync::Arc<Vec<String>> {
+    WRAPPED.get((text.to_string(), scale.to_bits(), max.to_bits()), || wrap_now(d, text, scale, max))
+}
+
+fn wrap_now(d: &dyn DrawContext, text: &str, scale: f32, max: f32) -> Vec<String> {
+    let w = |s: &str| line_width(d, s) * scale;
+    if w(text) <= max {
+        return vec![text.to_string()];
+    }
+    let mut rows: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    // Words too wide for a row (a Chinese, Japanese or Thai line has no spaces) come cut between letter clusters.
+    for (word, spaced) in crate::logic::style::pieces(text, |p| w(p) <= max) {
+        let next = if cur.is_empty() { word.clone() } else if spaced { format!("{cur} {word}") } else { format!("{cur}{word}") };
+        if w(&next) <= max || cur.is_empty() {
+            cur = next;
+        } else {
+            rows.push(std::mem::take(&mut cur));
+            cur = word;
+        }
+    }
+    if !cur.is_empty() {
+        rows.push(cur);
+    }
+    if rows.len() > 2 {
+        let mut second = rows[1..].join(" ");
+        while !second.is_empty() && w(&format!("{second}…")) > max {
+            second.pop();
+        }
+        rows.truncate(1);
+        rows.push(format!("{}…", second.trim_end()));
+    }
+    rows
+}
+
+/// One row to draw.
+struct Row {
+    text: String,
+    scale: f32,
+    rgb: u32,
+    alpha: f32,
+    /// Karaoke: the sung fraction of this row (None = plain).
+    fill: Option<f32>,
+}
+
+/// What the ribbon shows this frame: rows above the current line, the current rows, rows below, plus the
+/// current line's index (for the slide).
+fn rows(d: &dyn DrawContext, cfg: &Cfg, snap: &Snap, gui_w: f32) -> Option<(Vec<Row>, Option<usize>)> {
+    let s = cfg.hud_scale;
+    let max = gui_w * 0.7;
+    let dim = if snap.playing { 1.0 } else { 0.6 };
+    let msg = |text: String, alpha: f32| Some((vec![Row { text, scale: s, rgb: cfg.text, alpha: alpha * dim, fill: None }], None));
+    let lang = |k: &str, en: &str| super::tr(k, en);
+    match &snap.status {
+        Status::NoSong(_) => None,
+        Status::Searching if snap.status_age > 600 => msg(lang("sunnylyrics.hud.searching", "Looking up lyrics…"), 0.7),
+        Status::Searching => None,
+        // Kept on, dimmed after 4 s, for the whole song: a blank HUD read as "broken" (2026-11-28 user test).
+        Status::NotFound | Status::PlainHidden => {
+            msg(lang("sunnylyrics.hud.not_found", "No lyrics found for this song"), 0.4 + 0.4 * fade_out(snap.status_age, 4000))
+        }
+        Status::Offline { .. } if snap.status_age < 4000 => {
+            msg(lang("sunnylyrics.hud.offline", "Lyrics are offline — retrying"), fade_out(snap.status_age, 4000) * 0.8)
+        }
+        Status::OnlineOff if snap.status_age < 4000 => {
+            msg(lang("sunnylyrics.hud.online_off", "No local lyrics (online lookups are off)"), fade_out(snap.status_age, 4000) * 0.8)
+        }
+        Status::Instrumental => msg(lang("sunnylyrics.hud.instrumental", "♪ Instrumental ♪"), 0.6),
+        Status::Ready(track) => Some(track_rows(d, cfg, snap, track, s, max, dim)),
+        _ => None,
+    }
+}
+
+fn fade_out(age: i64, life: i64) -> f32 {
+    (((life - age) as f32) / 800.0).clamp(0.0, 1.0)
+}
+
+fn track_rows(d: &dyn DrawContext, cfg: &Cfg, snap: &Snap, track: &Track, s: f32, max: f32, dim: f32) -> (Vec<Row>, Option<usize>) {
+    let t = snap.lyric_time;
+    let n = track.lines.partition_point(|l| l.time_ms <= t);
+    let idx = n.checked_sub(1);
+    let small = s * 0.8;
+    let mut out = Vec::new();
+    let side = |i: usize, far: bool, out: &mut Vec<Row>| {
+        let text = &track.lines[i].text;
+        if !text.is_empty() {
+            for r in wrap(d, text, small, max).iter() {
+                out.push(Row { text: r.clone(), scale: small, rgb: cfg.text, alpha: if far { 0.25 } else { 0.45 } * dim, fill: None });
+            }
+        }
+    };
+    // Lines shown (spec 09): 1, 3 or 5; "previous and next" off means the current line only.
+    let around = if cfg.prev_next { (cfg.lines_shown.saturating_sub(1)) / 2 } else { 0 };
+    if let Some(i) = idx {
+        for k in (1..=around).rev() {
+            if i >= k {
+                side(i - k, k > 1, &mut out);
+            }
+        }
+    }
+    let next_start = track.lines.get(n).map(|l| l.time_ms);
+    let current = idx.map(|i| &track.lines[i]);
+    let gap = current.is_none_or(|l| l.text.is_empty());
+    if gap {
+        out.push(Row { text: "♪".into(), scale: s, rgb: cfg.text, alpha: dim, fill: None });
+    } else if let Some(line) = current {
+        let fill = karaoke::fill(line, next_start, snap.word_time);
+        let rows = wrap(d, &line.text, s, max);
+        let total: usize = rows.iter().map(|r| r.chars().count()).sum::<usize>().max(1);
+        let mut before = 0usize;
+        let est = if track.estimated { "≈ " } else { "" };
+        let paused = if snap.playing { "" } else { "❚❚ " };
+        for (k, r) in rows.iter().enumerate() {
+            let len = r.chars().count();
+            let row_fill = ((fill * total as f32 - before as f32) / len.max(1) as f32).clamp(0.0, 1.0);
+            before += len;
+            let text = if k == 0 { format!("{paused}{est}{r}") } else { r.clone() };
+            // The prefix is never "sung": scale the fill to the row text after it.
+            let prefix = text.chars().count() - len;
+            let fill = if prefix > 0 { (prefix as f32 + row_fill * len as f32) / text.chars().count() as f32 } else { row_fill };
+            out.push(Row { text, scale: s, rgb: cfg.text, alpha: dim, fill: if track.estimated { None } else { Some(fill) } });
+        }
+    }
+    for k in 0..around {
+        if n + k < track.lines.len() {
+            side(n + k, k > 0, &mut out);
+        }
+    }
+    (out, idx)
+}
+
+/// Glyph widths in font pixels, measured by the HUD's font (also read by the world labels, spec 06).
+static CHAR_W: Mutex<Option<std::collections::HashMap<char, f32>>> = Mutex::new(None);
+
+/// Measure every glyph of `text`, remembering them; returns each glyph's width.
+fn glyph_widths(d: &dyn DrawContext, text: &str) -> Vec<f32> {
+    // Never call the game while holding CHAR_W (the world draw reads it too): find the new glyphs, measure them
+    // unlocked, then store them.
+    let missing: Vec<char> = {
+        let g = CHAR_W.lock().unwrap_or_else(|e| e.into_inner());
+        text.chars().filter(|c| g.as_ref().is_none_or(|m| !m.contains_key(c))).collect()
+    };
+    let measured: Vec<(char, f32)> = missing
+        .into_iter()
+        .map(|c| {
+            let mut b = [0u8; 4];
+            (c, d.text_width(c.encode_utf8(&mut b)))
+        })
+        .collect();
+    let mut g = CHAR_W.lock().unwrap_or_else(|e| e.into_inner());
+    let map = g.get_or_insert_with(Default::default);
+    map.extend(measured);
+    text.chars().map(|c| map.get(&c).copied().unwrap_or(0.0)).collect()
+}
+
+/// Measure the glyphs of `text` with the game's font outside drawing (`ClientHost::text_width`), on the client tick:
+/// the world labels need widths even when the HUD draws nothing.
+pub fn measure_host(host: &dyn ClientHost, text: &str) {
+    let missing: Vec<char> = {
+        let g = CHAR_W.lock().unwrap_or_else(|e| e.into_inner());
+        let mut m: Vec<char> = text.chars().filter(|c| g.as_ref().is_none_or(|m| !m.contains_key(c))).collect();
+        m.sort_unstable();
+        m.dedup();
+        // A few new glyphs a tick: a new song's first Thai or Arabic line measured at once hitched a tick for 1.8 ms
+        // (2026-11-29 perf log; budget: no hitch over 1 ms). The rest follow on the next ticks.
+        m.truncate(6);
+        m
+    };
+    if missing.is_empty() {
+        return;
+    }
+    let measured: Vec<(char, f32)> = missing.into_iter().map(|c| (c, host.text_width(&Text::literal(c.to_string())) as f32)).collect();
+    CHAR_W.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(Default::default).extend(measured);
+}
+
+/// Widths of `text`'s glyphs if all were measured already (for the world labels).
+pub fn known_widths(text: &str) -> Option<Vec<f32>> {
+    let g = CHAR_W.lock().unwrap_or_else(|e| e.into_inner());
+    let map = g.as_ref()?;
+    text.chars().map(|c| map.get(&c).copied()).collect()
+}
+
+/// The palette for this frame's style.
+pub fn palette(cfg: &Cfg, snap: &Snap) -> [u32; 3] {
+    match cfg.style {
+        Style::Album => snap.palette.unwrap_or(style::VIBRANT),
+        _ => style::VIBRANT,
+    }
+}
+
+/// Draw the ribbon. `visible` is the toggle key's state.
+pub fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap) {
+    // The world labels' glyph widths are measured on the client tick (`measure_host`), not here: nothing per frame.
+    if cfg.show == Where::World || host.hud_mode() != HudMode::AllVisible {
+        return;
+    }
+    let [gw, gh] = d.size();
+    match cfg.layout {
+        Layout::Compact => return draw_compact(d, cfg, snap),
+        Layout::Card => return draw_card(d, cfg, snap),
+        _ => {}
+    }
+    let Some((rows, idx)) = rows(&*d, cfg, snap, gw) else { return };
+    let now = crate::platform::now_ms();
+    let mut anim = ANIM.lock().unwrap_or_else(|e| e.into_inner());
+    if anim.epoch != snap.epoch {
+        anim.epoch = snap.epoch;
+        anim.index = idx;
+        anim.changed_at = now;
+        anim.slide = false;
+    } else if anim.index != idx {
+        anim.slide = anim.index.is_some() && idx > anim.index;
+        anim.index = idx;
+        anim.changed_at = now;
+    }
+    let since_change = (now - anim.changed_at) as f32;
+    let p = ease_out(since_change / SLIDE_MS);
+    let s = cfg.hud_scale;
+    let animated = cfg.style.animated();
+    let slide = if anim.slide { (1.0 - p) * LINE_H * s } else { 0.0 };
+    let fade_in = if anim.slide || anim.index.is_some() { 0.35 + 0.65 * p } else { 1.0 };
+    // The new line scales in from 0.92 (spec 06 "Line change pulse").
+    let grow = if animated && anim.slide { 0.92 + 0.08 * p } else { 1.0 };
+
+    let block_h: f32 = rows.iter().map(|r| LINE_H * r.scale).sum::<f32>();
+    let block_w = rows.iter().map(|r| line_width(&*d, &r.text) * r.scale).fold(0.0f32, f32::max);
+    // Ease the panel width toward the text width.
+    if anim.width <= 0.0 {
+        anim.width = block_w;
+    }
+    anim.width += (block_w - anim.width) * 0.2;
+    let pw = anim.width + 12.0 + if animated { 4.0 } else { 0.0 };
+    let ph = block_h + 8.0 + if animated { 4.0 } else { 0.0 };
+    let pal = palette(cfg, snap);
+    let (cx, top) = match cfg.anchor {
+        Anchor::Top => (gw / 2.0, 6.0),
+        Anchor::Hotbar => (gw / 2.0, gh - 62.0 - ph),
+        Anchor::Left => (6.0 + pw / 2.0, (gh - ph) / 2.0),
+        Anchor::Right => (gw - 6.0 - pw / 2.0, (gh - ph) / 2.0),
+    };
+    let (cx, top) = (cx + cfg.hud_x, top + cfg.hud_y);
+    let x0 = cx - pw / 2.0;
+    let floating = cfg.layout == Layout::Floating;
+    if cfg.bg_opacity > 0.0 && !floating {
+        let bg = argb(0x000000, cfg.bg_opacity);
+        d.fill([x0 + 1.0, top, pw - 2.0, ph], bg);
+        d.fill([x0, top + 1.0, 1.0, ph - 2.0], bg);
+        d.fill([x0 + pw - 1.0, top + 1.0, 1.0, ph - 2.0], bg);
+    }
+    let secs = snap.lyric_time as f32 / 1000.0;
+    if animated && anim.slide && since_change < 400.0 && !floating {
+        // The pulse: the backdrop flashes the palette's first colour and fades.
+        let a = 0.3 * (1.0 - since_change / 400.0);
+        let c = if cfg.style == Style::Rainbow { style::hsv(secs * 0.22, 1.0, 1.0) } else { pal[0] };
+        d.fill([x0 + 1.0, top, pw - 2.0, ph], argb(c, a));
+    }
+    // Song chip above the panel: 5 s, then a 1 s fade.
+    if cfg.song_title
+        && cfg.corner == Corner::Off
+        && let Some(song) = &snap.song
+        && snap.song_age < 6000
+    {
+        let a = (((6000 - snap.song_age) as f32) / 1000.0).clamp(0.0, 1.0);
+        let name = if song.artist.is_empty() { song.title.clone() } else { format!("{} — {}", song.title, song.artist) };
+        let chip = match &snap.party {
+            Some(p) if !p.is_host => format!("♪ {} · {}: {name}", super::tr("sunnylyrics.hud.party", "Party"), p.host),
+            _ => format!("♪ {name}"),
+        };
+        let cs = (s * 0.75).max(0.5);
+        let w = d.text_width(&chip) * cs;
+        let colour = if animated { pal[0] } else { cfg.highlight };
+        d.text_scaled(&chip, [cx - w / 2.0, top - LINE_H * cs - 2.0], cs, argb(colour, a * 0.9), cfg.shadow);
+    }
+    let y = top + 4.0 + slide + if animated { 2.0 } else { 0.0 };
+    draw_rows(d, cfg, &pal, &rows, cx, y, fade_in, grow, secs, now, &mut anim);
+}
+
+/// Draw `rows` centred on `cx` from `y` down (the ribbon, Floating and Card share it).
+#[allow(clippy::too_many_arguments)]
+fn draw_rows(d: &mut dyn DrawContext, cfg: &Cfg, pal: &[u32; 3], rows: &[Row], cx: f32, y0: f32, fade_in: f32, grow: f32, secs: f32, now: i64, anim: &mut Anim) {
+    let s = cfg.hud_scale;
+    let animated = cfg.style.animated();
+    let mut y = y0;
+    let mut current_row = 0usize;
+    for row in rows {
+        let h = LINE_H * row.scale;
+        let w = line_width(&*d, &row.text) * row.scale;
+        let x = cx - w / 2.0;
+        let is_current = row.fill.is_some() || row.scale == s;
+        let alpha = row.alpha * if is_current { fade_in } else { 1.0 };
+        let ty = y + (h - 8.0 * row.scale) / 2.0;
+        // Right-to-left lines, shaping scripts (Indic, Thai, …) and lines with combining marks are drawn whole: the
+        // game joins, reorders and stacks them only within one string.
+        let rtl = crate::logic::style::rtl(&row.text);
+        let whole = crate::logic::style::whole_row(&row.text);
+        match (animated && !whole, row.fill) {
+            (true, Some(f)) => {
+                draw_glyphs(d, cfg, pal, &row.text, [x, ty], row.scale * grow, f, alpha, secs, now, anim, current_row);
+                current_row += 1;
+            }
+            (true, None) => {
+                let tint = if cfg.style == Style::Rainbow { style::hsv(secs * 0.22, 0.35, 1.0) } else { pal[0] };
+                draw_line(d, &row.text, [x, ty], row.scale, argb(style::lerp(row.rgb, tint, 0.25), alpha), cfg.shadow);
+            }
+            (false, fill) => {
+                let sung = if animated { pal[0] } else { cfg.highlight };
+                // A row sung through is drawn once in the sung colour; one not yet reached, once in the plain one.
+                if fill.is_some_and(|f| f >= 0.999) {
+                    draw_line(d, &row.text, [x, ty], row.scale, argb(sung, alpha), cfg.shadow);
+                    y += h;
+                    continue;
+                }
+                draw_line(d, &row.text, [x, ty], row.scale, argb(row.rgb, alpha), cfg.shadow);
+                if let Some(f) = fill
+                    && f > 0.0
+                {
+                    // The sung part grows from the line's start: the left edge, or the right one for right-to-left.
+                    let sung_w = (w * f).max(0.0) + 0.5;
+                    let clip = if rtl { [x + w - sung_w, y - 1.0, sung_w + 0.5, h + 2.0] } else { [x, y - 1.0, sung_w, h + 2.0] };
+                    let (text, scale, colour, shadow) = (row.text.clone(), row.scale, argb(sung, alpha), cfg.shadow);
+                    let _ = d.with_scissor(clip, &mut |d: &mut dyn DrawContext| {
+                        draw_line(d, &text, [x, ty], scale, colour, shadow);
+                    });
+                }
+            }
+        }
+        y += h;
+    }
+}
+
+/// One karaoke row, glyph by glyph (spec 06 "Motion on the HUD"): colour per glyph, glow, wave, shimmer and the active
+/// word's pop and bounce.
+#[allow(clippy::too_many_arguments)]
+fn draw_glyphs(
+    d: &mut dyn DrawContext,
+    cfg: &Cfg,
+    pal: &[u32; 3],
+    text: &str,
+    at: [f32; 2],
+    scale: f32,
+    fill: f32,
+    alpha: f32,
+    secs: f32,
+    now: i64,
+    anim: &mut Anim,
+    row: usize,
+) {
+    let widths = glyph_widths(&*d, text);
+    let chars: Vec<char> = text.chars().collect();
+    let n = chars.len();
+    let sung = fill * n as f32;
+    let spans = style::words(text);
+    let active = style::active_word(&spans, sung);
+    let key = (anim.index, row, active);
+    if anim.word != Some(key) {
+        anim.word = Some(key);
+        anim.word_since = now;
+    }
+    let age = (now - anim.word_since) as f32;
+    let sung_count = sung.floor() as usize;
+    let mut x = at[0];
+    for (j, c) in chars.iter().enumerate() {
+        let cw = widths[j] * scale;
+        if c.is_whitespace() {
+            x += cw;
+            continue;
+        }
+        let in_active = active.is_some_and(|a| j >= spans[a].0 && j < spans[a].1);
+        let g = if in_active { style::pop(age) } else { 1.0 };
+        let lift = if in_active { style::bounce(age) } else { 0.0 };
+        let dy = (style::wave(cfg.style, j, secs) - lift) * scale;
+        let (sung_c, unsung_c, glow_c) = style::glyph_colours(cfg.style, pal, j, n, secs, cfg.text, cfg.highlight);
+        let part = (sung - j as f32).clamp(0.0, 1.0);
+        let colour = if part >= 1.0 {
+            style::lighten(sung_c, style::shimmer(j, sung_count, secs))
+        } else {
+            style::lerp(unsung_c, sung_c, part)
+        };
+        let gs = scale * g;
+        let gw = widths[j] * gs;
+        let gx = x + cw / 2.0 - gw / 2.0;
+        let gy = at[1] + dy + 4.0 * scale - 4.0 * gs;
+        let mut b = [0u8; 4];
+        let glyph: &str = c.encode_utf8(&mut b);
+        if part > 0.0 {
+            let o = gs.max(1.0);
+            let ga = argb(glow_c, 0.3 * alpha * part);
+            for off in [[-o, 0.0], [o, 0.0], [0.0, -o], [0.0, o]] {
+                d.text_scaled(glyph, [gx + off[0], gy + off[1]], gs, ga, false);
+            }
+        }
+        d.text_scaled(glyph, [gx, gy], gs, argb(colour, alpha), cfg.shadow);
+        x += cw;
+    }
+}
+
+// ---- Spec 09: the now-playing toast, the Card and Compact layouts ----
+
+const TOAST_W: f32 = 176.0;
+const TOAST_H: f32 = 40.0;
+const TOAST_IN: f32 = 250.0;
+const TOAST_STAY: f32 = 5000.0;
+
+/// `text` cut with "…" to fit `max` px at `scale`.
+fn ellipsize(d: &dyn DrawContext, text: &str, scale: f32, max: f32) -> String {
+    if d.text_width(text) * scale <= max {
+        return text.to_string();
+    }
+    let mut t: String = text.to_string();
+    while !t.is_empty() && d.text_width(&format!("{t}…")) * scale > max {
+        t.pop();
+    }
+    format!("{}…", t.trim_end())
+}
+
+/// The album palette (or Vibrant) as three diagonal bands in a `size` square.
+fn swatch(d: &mut dyn DrawContext, x: f32, y: f32, size: f32, pal: &[u32; 3], alpha: f32) {
+    let n = size as i32;
+    let (b1, b2) = (2.0 * size / 3.0, 4.0 * size / 3.0);
+    for row in 0..n {
+        let r = row as f32;
+        let cut1 = (b1 - r).clamp(0.0, size);
+        let cut2 = (b2 - r).clamp(0.0, size);
+        if cut1 > 0.0 {
+            d.fill([x, y + r, cut1, 1.0], argb(pal[0], alpha));
+        }
+        if cut2 > cut1 {
+            d.fill([x + cut1, y + r, cut2 - cut1, 1.0], argb(pal[1], alpha));
+        }
+        if size > cut2 {
+            d.fill([x + cut2, y + r, size - cut2, 1.0], argb(pal[2], alpha));
+        }
+    }
+}
+
+/// Five decorative equaliser bars (they follow the song time, not the audio: Sunrise gives mods no levels).
+fn equaliser(d: &mut dyn DrawContext, x: f32, bottom: f32, h: f32, playing: bool, secs: f32, colour: u32, alpha: f32) {
+    for i in 0..5 {
+        let f = i as f32;
+        let level = if playing { 0.3 + 0.7 * ((secs * (4.0 + f * 1.3) + f * 1.7).sin() * 0.5 + 0.5) } else { 0.15 };
+        let bh = (h * level).max(1.0);
+        d.fill([x + f * 3.0, bottom - bh, 2.0, bh], argb(colour, alpha));
+    }
+}
+
+fn progress(snap: &Snap) -> Option<f32> {
+    let dur = snap.song.as_ref()?.duration_ms;
+    (dur > 0).then(|| (snap.position as f32 / dur as f32).clamp(0.0, 1.0))
+}
+
+fn card_palette(cfg: &Cfg, snap: &Snap) -> [u32; 3] {
+    match cfg.style {
+        Style::Classic => [cfg.highlight, style::lighten(cfg.highlight, 0.3), style::darken(cfg.highlight, 0.4)],
+        _ => snap.palette.unwrap_or(style::VIBRANT),
+    }
+}
+
+fn mmss(ms: i64) -> String {
+    let s = ms.max(0) / 1000;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// The now-playing card (2026-11-27 feedback): cover, title, artist and time in the top-right or top-left corner.
+/// It slides in when a song starts and out 5 s later, or stays while music plays ("Keep the card shown"). Drawn even
+/// when the lyrics are hidden.
+pub fn draw_corner(host: &dyn ClientHost, d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap) {
+    // Not over the lyrics panel (its cats and the card met in the 2026-11-27 test): the panel shows the song anyway.
+    if cfg.corner == Corner::Off || host.hud_mode() != HudMode::AllVisible || host.mod_screen() == Some(super::settings::MOD_ID) {
+        return;
+    }
+    let Some(song) = &snap.song else { return };
+    let idle = super::idle(snap);
+    let age = snap.song_age as f32;
+    let shown = if cfg.corner_always && !idle {
+        ease_out((age / TOAST_IN).min(1.0))
+    } else if age > TOAST_STAY + 2.0 * TOAST_IN || (idle && age > TOAST_IN) {
+        return;
+    } else if age < TOAST_IN {
+        ease_out(age / TOAST_IN)
+    } else if age > TOAST_STAY + TOAST_IN {
+        1.0 - ease_out((age - TOAST_STAY - TOAST_IN) / TOAST_IN)
+    } else {
+        1.0
+    };
+    let [gw, _] = d.size();
+    let off = (TOAST_W + 8.0) * (1.0 - shown);
+    let x = match cfg.corner {
+        Corner::TopLeft => 6.0 - off,
+        _ => gw - 6.0 - TOAST_W + off,
+    }
+    .round();
+    let y = 6.0;
+    let a = shown.clamp(0.0, 1.0);
+    let pal = card_palette(cfg, snap);
+    theme::card(d, [x, y, TOAST_W, TOAST_H], a);
+    let cover = [x + 4.0, y + 4.0, TOAST_H - 8.0, TOAST_H - 8.0];
+    if !super::art::draw(d, snap, cover, a) {
+        swatch(d, cover[0], cover[1], cover[2], &pal, a);
+    }
+    let text_x = x + TOAST_H;
+    let text_w = TOAST_W - TOAST_H - 6.0;
+    let title = ellipsize(&*d, &song.title, 1.0, text_w);
+    d.text_scaled(&title, [text_x, y + 6.0], 1.0, argb(theme::TEXT, a), true);
+    let time = if song.duration_ms > 0 { format!("{} / {}", mmss(snap.position), mmss(song.duration_ms)) } else { mmss(snap.position) };
+    let time = if snap.playing { time } else { format!("❚❚ {time}") };
+    let tw = d.text_width(&time) * 0.75;
+    let by = match &snap.party {
+        Some(p) if !p.is_host => format!("{} · {}", super::tr("sunnylyrics.hud.party", "Party"), p.host),
+        _ => song.artist.clone(),
+    };
+    let artist = ellipsize(&*d, &by, 0.75, text_w);
+    d.text_scaled(&artist, [text_x, y + 17.0], 0.75, argb(theme::TEXT2, a), false);
+    d.text_scaled(&time, [x + TOAST_W - 6.0 - tw, y + 26.0], 0.75, argb(theme::MUTED, a), false);
+    let secs = snap.position as f32 / 1000.0;
+    equaliser(d, text_x, y + 32.0, 6.0, snap.playing, secs, theme::ACCENT_HI, a);
+    if let Some(f) = progress(snap) {
+        let bar = [x + TOAST_H, y + TOAST_H - 4.0, TOAST_W - TOAST_H - 6.0, 2.0];
+        d.fill(bar, argb(theme::TEXT, 0.15 * a));
+        d.fill([bar[0], bar[1], bar[2] * f, 2.0], argb(theme::ACCENT_HI, a));
+    }
+}
+
+/// A dark glass card: soft-cornered fill and a light 1 px border (the launcher's look now: `theme::card`).
+#[allow(dead_code)]
+fn glass(d: &mut dyn DrawContext, [x, y, w, h]: [f32; 4], alpha: f32) {
+    d.fill([x + 1.0, y + 1.0, w - 2.0, h - 2.0], argb(0x0C0C12, alpha));
+    let edge = argb(0xFFFFFF, 0.25 * alpha / 0.78_f32.max(0.01));
+    d.fill([x + 1.0, y, w - 2.0, 1.0], edge);
+    d.fill([x + 1.0, y + h - 1.0, w - 2.0, 1.0], edge);
+    d.fill([x, y + 1.0, 1.0, h - 2.0], edge);
+    d.fill([x + w - 1.0, y + 1.0, 1.0, h - 2.0], edge);
+}
+
+/// Where a HUD block of `w × h` goes for the anchor setting.
+fn place(cfg: &Cfg, gw: f32, gh: f32, w: f32, h: f32) -> (f32, f32) {
+    let (x, y) = match cfg.anchor {
+        Anchor::Top => ((gw - w) / 2.0, 6.0),
+        Anchor::Hotbar => ((gw - w) / 2.0, gh - 62.0 - h),
+        Anchor::Left => (6.0, (gh - h) / 2.0),
+        Anchor::Right => (gw - 6.0 - w, (gh - h) / 2.0),
+    };
+    ((x + cfg.hud_x).round(), (y + cfg.hud_y).round())
+}
+
+/// The Card layout: header (swatch, title, artist), the lyric lines, a progress bar.
+fn draw_card(d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap) {
+    let Some(song) = &snap.song else { return };
+    let [gw, gh] = d.size();
+    let s = cfg.hud_scale;
+    let w = (176.0 * s).clamp(160.0, gw * 0.8).round();
+    let rows = rows(&*d, cfg, snap, (w - 16.0) / 0.7).map(|(r, _)| r).unwrap_or_default();
+    let idx = match &snap.status {
+        Status::Ready(t) => t.line_at(snap.lyric_time),
+        _ => None,
+    };
+    let body: f32 = rows.iter().map(|r| LINE_H * r.scale).sum();
+    let header = 26.0;
+    let h = 6.0 + header + if rows.is_empty() { 0.0 } else { 4.0 + body } + 8.0;
+    let (x, y) = place(cfg, gw, gh, w, h);
+    let pal = card_palette(cfg, snap);
+    let dim = if snap.playing { 1.0 } else { 0.7 };
+    theme::card(d, [x, y, w, h], (cfg.bg_opacity / 0.88).clamp(0.8, 1.0));
+    if !super::art::draw(d, snap, [x + 6.0, y + 6.0, 20.0, 20.0], 1.0) {
+        swatch(d, x + 6.0, y + 6.0, 20.0, &pal, 1.0);
+    }
+    let tw = w - 32.0 - 24.0;
+    let title = ellipsize(&*d, &song.title, 1.0, tw);
+    d.text_scaled(&title, [x + 31.0, y + 7.0], 1.0, argb(0xFFFFFF, dim), true);
+    let artist = ellipsize(&*d, &song.artist, 0.75, tw);
+    d.text_scaled(&artist, [x + 31.0, y + 18.0], 0.75, argb(0xB8B8C4, dim), false);
+    let secs = snap.lyric_time as f32 / 1000.0;
+    equaliser(d, x + w - 20.0, y + 24.0, 14.0, snap.playing, secs, pal[0], dim);
+    if !rows.is_empty() {
+        let now = crate::platform::now_ms();
+        let mut anim = ANIM.lock().unwrap_or_else(|e| e.into_inner());
+        if anim.epoch != snap.epoch || anim.index != idx {
+            anim.epoch = snap.epoch;
+            anim.index = idx;
+            anim.changed_at = now;
+        }
+        let p = ease_out((now - anim.changed_at) as f32 / SLIDE_MS);
+        let fade_in = 0.35 + 0.65 * p;
+        let top = y + 6.0 + header + 4.0;
+        let clip = [x + 1.0, top - 1.0, w - 2.0, body + 2.0];
+        let _ = d.with_scissor(clip, &mut |d: &mut dyn DrawContext| {
+            draw_rows(d, cfg, &pal, &rows, x + w / 2.0, top, fade_in, 1.0, secs, now, &mut anim);
+        });
+    }
+    d.fill([x + 1.0, y + h - 3.0, w - 2.0, 2.0], argb(0xFFFFFF, 0.15));
+    if let Some(f) = progress(snap) {
+        d.fill([x + 1.0, y + h - 3.0, (w - 2.0) * f, 2.0], argb(pal[0], 1.0));
+    }
+}
+
+/// The Compact layout: one line on a thin bar with a 1 px progress line.
+fn draw_compact(d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap) {
+    let Some(song) = &snap.song else { return };
+    let [gw, gh] = d.size();
+    let s = cfg.hud_scale * 0.9;
+    let (text, fill) = match &snap.status {
+        Status::Ready(t) => match t.line_at(snap.lyric_time).map(|i| (i, &t.lines[i])) {
+            Some((i, l)) if !l.text.is_empty() => {
+                let next = t.lines.get(i + 1).map(|n| n.time_ms);
+                (l.text.clone(), if t.estimated { None } else { Some(karaoke::fill(l, next, snap.word_time)) })
+            }
+            _ => ("♪".to_string(), None),
+        },
+        _ if song.artist.is_empty() => (song.title.clone(), None),
+        _ => (format!("{} — {}", song.title, song.artist), None),
+    };
+    let text = ellipsize(&*d, &text, s, gw * 0.7);
+    let prefix = "♪ ";
+    let full = format!("{prefix}{text}");
+    let tw = line_width(&*d, &full) * s;
+    let (w, h) = (tw + 12.0, LINE_H * s + 5.0);
+    let (x, y) = place(cfg, gw, gh, w, h);
+    let pal = card_palette(cfg, snap);
+    let dim = if snap.playing { 1.0 } else { 0.6 };
+    if cfg.bg_opacity > 0.0 {
+        d.fill([x, y, w, h], argb(0x000000, cfg.bg_opacity));
+    }
+    let ty = y + 3.0;
+    draw_line(d, &full, [x + 6.0, ty], s, argb(cfg.text, dim), cfg.shadow);
+    if let Some(f) = fill
+        && f > 0.0
+    {
+        let pw = d.text_width(prefix) * s;
+        let sung_w = (tw - pw) * f + 0.5;
+        // Right to left: the game puts the "♪ " prefix at the right end and the line runs leftwards from it.
+        let clip = if crate::logic::style::rtl(&text) { [x + 6.0 + tw - pw - sung_w, y, sung_w, h] } else { [x + 6.0 + pw, y, sung_w, h] };
+        let colour = argb(if cfg.style.animated() { pal[0] } else { cfg.highlight }, dim);
+        let (full2, shadow) = (full.clone(), cfg.shadow);
+        let _ = d.with_scissor(clip, &mut |d: &mut dyn DrawContext| draw_line(d, &full2, [x + 6.0, ty], s, colour, shadow));
+    }
+    if let Some(f) = progress(snap) {
+        d.fill([x, y + h - 1.0, w * f, 1.0], argb(pal[0], 0.9 * dim));
+    }
+}

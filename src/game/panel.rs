@@ -1,0 +1,929 @@
+//! The Sunny Lyrics screen (spec 03, revised 2026-11-26 after the user's feedback): one clean window with three
+//! pages.
+//! - **Now playing**: the song, player controls, line and word timing, lyric tools.
+//! - **Listening parties**: the server's parties (join, leave, end, start); the host changes the song, pauses, skips
+//!   and moves ±10 s; a member picks their party player (off, Spotify, Kopuz).
+//! - **Settings**: every setting, in tabs. The Mods screen's Config button opens this page.
+//! Vanilla buttons and fields are mounted in `screen_init_post`; everything else is drawn in the background pass.
+
+use super::settings::{self, Def, Kind, MOD_ID, PAGES, PartyPlayer};
+use super::{theme, tr};
+use crate::engine::{self, Snap, Source, Status};
+use crate::logic::party::ToServer;
+use crate::platform::{Control, MediaError};
+use mod_api::*;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+// The launcher's Dawn colours (`theme`): light accent, primary, secondary and muted ink.
+const SUNNY: u32 = 0xFF00_0000 | theme::ACCENT_HI;
+const WHITE: u32 = 0xFF00_0000 | theme::TEXT;
+const GREY: u32 = 0xFF00_0000 | theme::MUTED;
+const DIM: u32 = 0xFF9C_8C84;
+const TITLE_H: f32 = 20.0;
+const BTN_H: f32 = 20.0;
+const GAP: f32 = 4.0;
+const PAD: f32 = 8.0;
+const ROW_H: f32 = 24.0;
+const SET_ROW: f32 = 22.0;
+
+pub fn is_ours(screen: &ScreenView<'_>) -> bool {
+    screen.id == "mod" && screen.mod_screen == Some(MOD_ID)
+}
+
+// ---- Pages -------------------------------------------------------------------------------------------------------
+
+const MAIN: u8 = 0;
+const PARTIES: u8 = 1;
+const SETTINGS: u8 = 2;
+const PICKER: u8 = 3;
+
+static PAGE: AtomicU8 = AtomicU8::new(MAIN);
+static TAB: AtomicU8 = AtomicU8::new(0);
+/// Which slice of a long settings tab is shown.
+static SLICE: AtomicU8 = AtomicU8::new(0);
+/// The host's song search text, kept across remounts.
+static SEARCH: Mutex<String> = Mutex::new(String::new());
+
+/// The panel key opens the Now playing page.
+pub fn reset_page() {
+    PAGE.store(MAIN, Ordering::Relaxed);
+}
+
+/// The Mods screen's Config button opens the Settings page.
+pub fn open_settings_page() {
+    PAGE.store(SETTINGS, Ordering::Relaxed);
+}
+
+fn page() -> u8 {
+    PAGE.load(Ordering::Relaxed)
+}
+
+fn show_page(host: &mut dyn ClientHost, p: u8) {
+    PAGE.store(p, Ordering::Relaxed);
+    remount(host);
+}
+
+/// Rebuild the screen's buttons. Opening our screen while it is already open keeps the old widgets (seen in the
+/// 2026-11-27 test: the Settings and Parties pages kept the main page's buttons), so close it first.
+/// Rebuild the open panel's buttons (party news).
+pub fn refresh(host: &mut dyn ClientHost) {
+    remount(host);
+}
+
+fn remount(host: &mut dyn ClientHost) {
+    if host.mod_screen() == Some(MOD_ID) {
+        host.mod_screen_close(MOD_ID);
+    }
+    host.mod_screen_open(MOD_ID);
+}
+
+// ---- The window --------------------------------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+struct Win {
+    /// The screen's top edge (the cats need room above the window).
+    screen_top: f32,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+impl Win {
+    /// The content's left edge, width and top.
+    fn cx(&self) -> f32 {
+        self.x + PAD
+    }
+    fn cw(&self) -> f32 {
+        self.w - 2.0 * PAD
+    }
+    fn top(&self) -> f32 {
+        self.y + TITLE_H + 6.0
+    }
+    fn foot(&self) -> f32 {
+        self.y + self.h - BTN_H - PAD
+    }
+}
+
+/// A centred window of `body` content height (plus title and footer), always inside the screen.
+fn window(screen: &ScreenView<'_>, body: f32) -> Win {
+    let [sx, sy, sw, sh] = screen.rect;
+    let w = 300.0_f32.min(sw - 8.0).floor();
+    let h = (TITLE_H + 6.0 + body + 6.0 + BTN_H + PAD).min(sh - 4.0);
+    Win { screen_top: sy, x: (sx + (sw - w) / 2.0).floor(), y: (sy + ((sh - h) / 2.0).max(2.0)).floor(), w, h }
+}
+
+/// `n` equal buttons across `w` from `x`.
+fn split(x: f32, y: f32, w: f32, n: usize) -> Vec<[f32; 4]> {
+    let bw = ((w - GAP * (n as f32 - 1.0)) / n as f32).floor();
+    (0..n).map(|i| [x + i as f32 * (bw + GAP), y, bw, BTN_H]).collect()
+}
+
+fn button(r: [f32; 4], label: String, f: fn(&mut dyn ClientHost)) -> Button {
+    Button::new(r, Text::literal(label), move |_s: &mut ButtonState, host: &mut dyn ClientHost| f(host))
+}
+
+fn mmss(ms: i64) -> String {
+    let s = ms.max(0) / 1000;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// `text` cut with "…" to fit `max` px.
+fn fit(d: &dyn DrawContext, text: &str, max: f32) -> String {
+    if d.text_width(text) <= max {
+        return text.to_string();
+    }
+    let mut t: String = text.to_string();
+    while !t.is_empty() && d.text_width(&format!("{t}…")) > max {
+        t.pop();
+    }
+    format!("{}…", t.trim_end())
+}
+
+/// Up to two lines of `text` within `max` px (the rest cut with "…").
+fn wrap2(d: &dyn DrawContext, text: &str, max: f32) -> Vec<String> {
+    let mut rows = vec![String::new()];
+    for word in text.split_whitespace() {
+        let cur = rows.last_mut().expect("one row");
+        let next = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
+        if d.text_width(&next) <= max || cur.is_empty() {
+            *cur = next;
+        } else if rows.len() < 2 {
+            rows.push(word.to_string());
+        } else {
+            let last = rows.last_mut().expect("two rows");
+            *last = fit(d, &format!("{last} {word}…"), max);
+            break;
+        }
+    }
+    rows
+}
+
+/// The frame: a dark body with a thin edge and the sunny title bar with the page's name.
+fn frame(d: &mut dyn DrawContext, win: Win, title: &str) {
+    let Win { x, y, w, h, .. } = win;
+    // The launcher's look: a sunrise sky under warm glass, an accent title bar.
+    d.fill([x - 1.0, y - 1.0, w + 2.0, h + 2.0], theme::argb(0x1F1A1C, 1.0));
+    theme::sky(d, [x, y, w, h], 1.0);
+    d.fill([x, y + TITLE_H, w, h - TITLE_H], theme::argb(theme::CARD, 0.9));
+    theme::title_bar(d, [x, y, w, TITLE_H]);
+    if super::cats::CATS {
+        let title_end = x + PAD + d.text_width("♪ Sunny Lyrics");
+        super::cats::on_title_bar(d, win.screen_top, [x, y, w, TITLE_H], title_end);
+    }
+    d.text("♪ Sunny Lyrics", [x + PAD, y + 6.0], WHITE, true);
+    let tw = d.text_width(title);
+    d.text(title, [x + w - PAD - tw, y + 6.0], theme::argb(theme::TEXT2, 1.0), false);
+    // The footer's hairline.
+    d.fill([x + PAD, win.foot() - 5.0, w - 2.0 * PAD, 1.0], theme::argb(theme::STROKE, 0.18));
+}
+
+/// A section heading: small sunny caps with a hairline under it.
+fn heading(d: &mut dyn DrawContext, at: [f32; 2], w: f32, text: &str) {
+    d.text_scaled(&text.to_uppercase(), [at[0], at[1]], 0.75, SUNNY, false);
+    d.fill([at[0], at[1] + 8.0, w, 1.0], theme::argb(theme::STROKE, 0.2));
+}
+
+/// Previous, −10 s, play/pause, +10 s, next across `w`.
+fn controls(widgets: &mut dyn ScreenWidgets, x: f32, y: f32, w: f32, active: bool) {
+    let r = split(x, y, w, 5);
+    let items: [(&str, &str, fn(&mut dyn ClientHost)); 5] = [
+        ("sunnylyrics.panel.previous", "◀◀", |h| super::player_control(h, Control::Previous)),
+        ("sunnylyrics.panel.back10", "−10 s", |h| super::player_control(h, Control::SeekBy(-10_000))),
+        ("sunnylyrics.panel.play_pause", "▶ ❚❚", |h| super::player_control(h, Control::PlayPause)),
+        ("sunnylyrics.panel.ahead10", "+10 s", |h| super::player_control(h, Control::SeekBy(10_000))),
+        ("sunnylyrics.panel.next", "▶▶", |h| super::player_control(h, Control::Next)),
+    ];
+    for (rect, (k, en, f)) in r.into_iter().zip(items) {
+        widgets.add_button(button(rect, tr(k, en), f).active(active));
+    }
+}
+
+/// The party's controls (host or co-host): like `controls`, through `party::control`.
+fn party_controls(widgets: &mut dyn ScreenWidgets, x: f32, y: f32, w: f32) {
+    use crate::logic::party::PartyControl as P;
+    let r = split(x, y, w, 5);
+    let items: [(&str, &str, fn(&mut dyn ClientHost)); 5] = [
+        ("sunnylyrics.panel.previous", "◀◀", |h| super::party::control(h, P::Previous)),
+        ("sunnylyrics.panel.back10", "−10 s", |h| super::party::control(h, P::SeekBy(-10_000))),
+        ("sunnylyrics.panel.play_pause", "▶ ❚❚", |h| super::party::control(h, P::PlayPause)),
+        ("sunnylyrics.panel.ahead10", "+10 s", |h| super::party::control(h, P::SeekBy(10_000))),
+        ("sunnylyrics.panel.next", "▶▶", |h| super::party::control(h, P::Next)),
+    ];
+    for (rect, (k, en, f)) in r.into_iter().zip(items) {
+        widgets.add_button(button(rect, tr(k, en), f));
+    }
+}
+
+fn toggle_label() -> String {
+    if super::visible() { tr("sunnylyrics.panel.hide", "Hide lyrics") } else { tr("sunnylyrics.panel.show", "Show lyrics") }
+}
+
+// ---- Mount -------------------------------------------------------------------------------------------------------
+
+pub fn init(host: &dyn ClientHost, screen: &ScreenView<'_>, widgets: &mut dyn ScreenWidgets) {
+    match page() {
+        PARTIES => init_parties(host, screen, widgets),
+        SETTINGS => init_settings(host, screen, widgets),
+        PICKER => init_picker(screen, widgets),
+        _ => init_main(screen, widgets),
+    }
+}
+
+pub fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenView<'_>, snap: &Snap, cfg: &settings::Cfg) {
+    match page() {
+        PARTIES => draw_parties(host, d, screen, snap, cfg),
+        SETTINGS => draw_settings(host, d, screen),
+        PICKER => draw_picker(d, screen),
+        _ => draw_main(host, d, screen, snap, cfg),
+    }
+}
+
+// ---- Now playing -------------------------------------------------------------------------------------------------
+
+const MAIN_BODY: f32 = 176.0;
+
+/// The timing rows: (label key, English, nudge buttons). Line timing is this song's nudge; word timing is the
+/// setting (every song).
+fn timing_buttons(widgets: &mut dyn ScreenWidgets, win: Win, y: f32, word: bool) {
+    let bw = 30.0;
+    let x0 = win.cx() + win.cw() - 5.0 * bw - 4.0 * GAP;
+    let steps: [(&str, i64); 4] = [("−50", -50), ("−10", -10), ("+10", 10), ("+50", 50)];
+    for (i, (label, ms)) in steps.into_iter().enumerate() {
+        let r = [x0 + i as f32 * (bw + GAP), y, bw, BTN_H];
+        widgets.add_button(Button::new(r, Text::literal(label), move |_s: &mut ButtonState, h: &mut dyn ClientHost| {
+            if word {
+                if let Some(d) = settings::def("word_offset") {
+                    settings::step(h, d, ms as f64 / 10.0);
+                }
+            } else {
+                engine::nudge(ms);
+            }
+        }));
+    }
+    let r = [x0 + 4.0 * (bw + GAP), y, bw, BTN_H];
+    widgets.add_button(Button::new(r, Text::literal("0"), move |_s: &mut ButtonState, h: &mut dyn ClientHost| {
+        if word {
+            if let Some(d) = settings::def("word_offset") {
+                settings::reset(h, d);
+            }
+        } else {
+            engine::nudge(0);
+        }
+    }));
+}
+
+fn init_main(screen: &ScreenView<'_>, widgets: &mut dyn ScreenWidgets) {
+    let win = window(screen, MAIN_BODY);
+    let (x, w, t) = (win.cx(), win.cw(), win.top());
+    controls(widgets, x, t + 54.0, w, true);
+    timing_buttons(widgets, win, t + 104.0, false);
+    timing_buttons(widgets, win, t + 128.0, true);
+    let r = split(x, t + 154.0, w, 3);
+    widgets.add_button(button(r[0], tr("sunnylyrics.panel.reload_short", "Reload files"), |h| engine::reload(&settings::read(&*h).engine)));
+    widgets.add_button(button(r[1], tr("sunnylyrics.panel.clear", "Clear cache"), |h| engine::clear_cache(&settings::read(&*h).engine)));
+    widgets.add_button(button(r[2], tr("sunnylyrics.panel.folder_short", "Lyrics folder"), |h| crate::platform::open_folder(&settings::lyrics_dir(&*h))));
+    let f = split(x, win.foot(), w, 4);
+    widgets.add_button(button(f[0], tr("sunnylyrics.panel.parties_button", "Parties…"), |h| show_page(h, PARTIES)));
+    widgets.add_button(button(f[1], tr("sunnylyrics.panel.settings_button", "Settings…"), |h| show_page(h, SETTINGS)));
+    widgets.add_button(Button::new(f[2], Text::literal(toggle_label()), |s: &mut ButtonState, _h: &mut dyn ClientHost| {
+        super::set_visible(!super::visible());
+        s.label = Text::literal(toggle_label());
+    }));
+    widgets.add_button(button(f[3], tr("gui.done", "Done"), |h| h.mod_screen_close(MOD_ID)));
+}
+
+fn draw_main(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenView<'_>, snap: &Snap, cfg: &settings::Cfg) {
+    let win = window(screen, MAIN_BODY);
+    frame(d, win, &tr("sunnylyrics.panel.page_now", "Now playing"));
+    let (x, w, t) = (win.cx(), win.cw(), win.top());
+    heading(d, [x, t], w, &tr("sunnylyrics.panel.now_playing", "Now playing"));
+    match &snap.song {
+        Some(song) => {
+            d.text(&fit(&*d, &song.title, w), [x, t + 12.0], SUNNY, true);
+            let by_line = match (song.artist.is_empty(), song.album.is_empty()) {
+                (false, false) => format!("{} — {}", song.artist, song.album),
+                (false, true) => song.artist.clone(),
+                (true, false) => song.album.clone(),
+                (true, true) => String::new(),
+            };
+            d.text(&fit(&*d, &by_line, w), [x, t + 23.0], WHITE, true);
+            let time = if song.duration_ms > 0 { format!("{} / {}", mmss(snap.position), mmss(song.duration_ms)) } else { mmss(snap.position) };
+            let time = if snap.playing { time } else { format!("❚❚ {time}") };
+            let tw = d.text_width(&time);
+            d.text(&time, [x + w - tw, t + 34.0], GREY, false);
+            let (name, colour) = match &snap.party {
+                Some(p) if !p.is_host => (tr("sunnylyrics.panel.party_from", "Party: %s").replace("%s", &p.host), SUNNY & 0xFF_FFFF),
+                _ => crate::logic::apps::app_label(&song.app),
+            };
+            d.fill([x, t + 35.0, 5.0, 5.0], 0xFF00_0000 | colour);
+            d.text(&fit(&*d, &name, w - tw - 16.0), [x + 8.0, t + 34.0], GREY, false);
+            d.fill([x, t + 46.0, w, 3.0], theme::argb(0x4E4445, 1.0));
+            if song.duration_ms > 0 {
+                let f = (snap.position as f32 / song.duration_ms as f32).clamp(0.0, 1.0);
+                d.fill([x, t + 46.0, w * f, 3.0], SUNNY);
+            }
+        }
+        None => {
+            let (head, hint) = match &snap.status {
+                Status::NoSong(MediaError::Unsupported(why)) => (tr("sunnylyrics.panel.unsupported", "Can't see your music player"), why.to_string()),
+                _ => (tr("sunnylyrics.panel.nothing", "Nothing is playing"), tr("sunnylyrics.panel.nothing_hint", "Play a song in Spotify, Kopuz, a browser or any player.")),
+            };
+            d.text(&fit(&*d, &head, w), [x, t + 12.0], WHITE, true);
+            for (i, line) in wrap2(&*d, &hint, w).iter().enumerate() {
+                d.text(line, [x, t + 24.0 + i as f32 * 10.0], GREY, false);
+            }
+        }
+    }
+    heading(d, [x, t + 80.0], w, &tr("sunnylyrics.panel.lyrics_sync", "Lyrics & sync"));
+    d.text(&fit(&*d, &source_text(snap), w), [x, t + 92.0], WHITE, true);
+    // The timing rows' labels and values.
+    let label_w = w - 5.0 * 30.0 - 4.0 * GAP - 6.0;
+    let line = tr("sunnylyrics.panel.line_timing", "Line timing");
+    let mut line_v = format!("{:+} ms", snap.nudge);
+    if cfg.engine.offset_ms != 0 {
+        line_v.push_str(&format!(" ({:+})", cfg.engine.offset_ms));
+    }
+    timing_label(d, [x, t + 104.0], label_w, &line, &line_v);
+    let word_v = format!("{:+} ms", cfg.word_offset);
+    timing_label(d, [x, t + 128.0], label_w, &tr("sunnylyrics.panel.word_timing", "Word timing"), &word_v);
+    let _ = host;
+}
+
+fn timing_label(d: &mut dyn DrawContext, [x, y]: [f32; 2], w: f32, label: &str, value: &str) {
+    d.text(&fit(&*d, label, w), [x, y + 2.0], WHITE, true);
+    d.text_scaled(value, [x, y + 12.0], 0.75, GREY, false);
+}
+
+fn source_text(snap: &Snap) -> String {
+    match &snap.status {
+        Status::Ready(t) => {
+            let what = match (&t.source, t.estimated) {
+                (Source::Local(name), _) => tr("sunnylyrics.panel.src_local", "Local file: %s").replace("%s", name),
+                (Source::Lrclib, false) => tr("sunnylyrics.panel.src_synced", "LRCLIB (synced)"),
+                (Source::Lrclib, true) => tr("sunnylyrics.panel.src_plain", "LRCLIB (plain, estimated timing)"),
+                (Source::Kopuz, false) => tr("sunnylyrics.panel.src_kopuz", "Kopuz (synced)"),
+                (Source::Kopuz, true) => tr("sunnylyrics.panel.src_kopuz_plain", "Kopuz (plain, estimated timing)"),
+            };
+            format!("{what} · {}", tr("sunnylyrics.panel.lines", "%s lines").replace("%s", &t.lines.len().to_string()))
+        }
+        Status::Searching => tr("sunnylyrics.panel.searching", "Looking up…"),
+        Status::Instrumental => tr("sunnylyrics.panel.instrumental", "Instrumental"),
+        Status::NotFound => tr("sunnylyrics.panel.not_found", "No lyrics found"),
+        Status::PlainHidden => tr("sunnylyrics.panel.plain_hidden", "Only plain lyrics (hidden by settings)"),
+        Status::Offline { tries } => tr("sunnylyrics.panel.offline", "Offline (try %s of 3)").replace("%s", &tries.to_string()),
+        Status::OnlineOff => tr("sunnylyrics.panel.online_off", "Online lookups are off"),
+        Status::NoSong(_) => "—".into(),
+    }
+}
+
+// ---- Listening parties -------------------------------------------------------------------------------------------
+
+/// Our part in party `host_name`: 2 hosting, 1 listening, 0 none.
+fn my_part(snap: &Snap, host_name: &str) -> u8 {
+    match &snap.party {
+        Some(p) if p.host == host_name => {
+            if p.is_host {
+                2
+            } else {
+                1
+            }
+        }
+        _ => 0,
+    }
+}
+
+/// The parties page's shape: (window, list rows shown, section height under the list).
+fn parties_win(screen: &ScreenView<'_>, snap: &Snap) -> (Win, usize, f32) {
+    // Under the list: the host's controls (heading, search, buttons, status) or a member's player (heading,
+    // two buttons, status), or nothing.
+    let section = match &snap.party {
+        Some(p) if p.is_host => 14.0 + 24.0 + 24.0 + 12.0 + member_rows(p) as f32 * ROW_H,
+        Some(p) if p.co_host => 14.0 + 24.0 + 24.0 + 24.0 + 12.0,
+        Some(_) => 14.0 + 24.0 + 12.0,
+        None => 0.0,
+    };
+    let fixed = 14.0 + section + 4.0;
+    let room = screen.rect[3] - 4.0 - (TITLE_H + 6.0 + 6.0 + BTN_H + PAD) - fixed;
+    let rows = ((room / ROW_H).floor() as usize).clamp(1, 6);
+    let shown = snap.parties.len().clamp(1, rows);
+    (window(screen, 14.0 + shown as f32 * ROW_H + 4.0 + section), rows, section)
+}
+
+/// Members listed under the host's controls (with Co-host and Make host buttons).
+fn member_rows(p: &engine::PartyClient) -> usize {
+    p.member_list.len().min(3)
+}
+
+/// The host's own player plays `q`: Spotify when the host plays Spotify and has it connected, else Kopuz.
+pub fn play_for_party(q: String) {
+    let snap = engine::snap(0);
+    let on_spotify = snap.song.as_ref().is_some_and(|s| s.app.to_ascii_lowercase().contains("spotify"));
+    if on_spotify && crate::spotify::view().connected {
+        crate::spotify::play_search(q);
+    } else {
+        crate::kopuz::play_search(q);
+    }
+}
+
+fn search_submit(text: &str, h: &mut dyn ClientHost) {
+    let q = text.trim().to_string();
+    if q.is_empty() {
+        return;
+    }
+    *SEARCH.lock().unwrap_or_else(|e| e.into_inner()) = String::new();
+    super::party::control(h, crate::logic::party::PartyControl::Play(q));
+    let _ = h.set_overlay_message(Text::literal(tr("sunnylyrics.party.searching", "Looking for that song…")), false);
+    remount(h);
+}
+
+fn init_parties(host: &dyn ClientHost, screen: &ScreenView<'_>, widgets: &mut dyn ScreenWidgets) {
+    let snap = engine::snap(0);
+    let (win, rows, _) = parties_win(screen, &snap);
+    let (x, w, t) = (win.cx(), win.cw(), win.top());
+    let ok = super::party::server_has_party(host);
+    let bw = 56.0;
+    for (i, p) in snap.parties.iter().take(rows).enumerate() {
+        let r = [x + w - bw, t + 14.0 + i as f32 * ROW_H, bw, BTN_H];
+        let (label, msg) = match my_part(&snap, &p.host_name) {
+            2 => (tr("sunnylyrics.panel.party_end_short", "End"), ToServer::End),
+            1 => (tr("sunnylyrics.panel.party_leave", "Leave"), ToServer::Leave),
+            _ => (tr("sunnylyrics.panel.party_join_short", "Join"), ToServer::Join(p.host)),
+        };
+        widgets.add_button(Button::new(r, Text::literal(label), move |_s: &mut ButtonState, h: &mut dyn ClientHost| super::party::send(h, msg.clone())).active(ok));
+    }
+    let shown = snap.parties.len().clamp(1, rows);
+    let sy = t + 14.0 + shown as f32 * ROW_H + 4.0;
+    match &snap.party {
+        Some(p) if p.is_host => {
+            let value = SEARCH.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let field = TextField::new([x + 1.0, sy + 14.0, w - 2.0, BTN_H], 120)
+                .value(value)
+                .hint(Text::literal(tr("sunnylyrics.party.search_hint", "Change song: type a name and press Enter")))
+                .on_change(|text: &str, _h: &mut dyn ClientHost| *SEARCH.lock().unwrap_or_else(|e| e.into_inner()) = text.to_string())
+                .on_submit(search_submit);
+            widgets.add_text_field(field);
+            party_controls(widgets, x, sy + 38.0, w);
+            // Members: let one control the music too, or hand the party over.
+            let bw2 = 62.0;
+            for (i, (id, _name, co)) in p.member_list.iter().take(member_rows(p)).enumerate() {
+                let ry = sy + 62.0 + 12.0 + i as f32 * ROW_H;
+                let (id, co) = (*id, *co);
+                let label = if co { tr("sunnylyrics.party.co_host_remove", "Co-host ✓") } else { tr("sunnylyrics.party.co_host_add", "Co-host") };
+                widgets.add_button(Button::new([x + w - 2.0 * bw2 - GAP, ry, bw2, BTN_H], Text::literal(label), move |_s: &mut ButtonState, h: &mut dyn ClientHost| {
+                    super::party::send(h, ToServer::SetCoHost(id, !co))
+                }));
+                widgets.add_button(Button::new([x + w - bw2, ry, bw2, BTN_H], Text::literal(tr("sunnylyrics.party.make_host", "Make host")), move |_s: &mut ButtonState, h: &mut dyn ClientHost| {
+                    super::party::send(h, ToServer::Handover(id))
+                }));
+            }
+        }
+        Some(p) if p.co_host => {
+            let value = SEARCH.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            let field = TextField::new([x + 1.0, sy + 14.0, w - 2.0, BTN_H], 120)
+                .value(value)
+                .hint(Text::literal(tr("sunnylyrics.party.search_hint_co", "Change the party's song: type a name, Enter")))
+                .on_change(|text: &str, _h: &mut dyn ClientHost| *SEARCH.lock().unwrap_or_else(|e| e.into_inner()) = text.to_string())
+                .on_submit(search_submit);
+            widgets.add_text_field(field);
+            party_controls(widgets, x, sy + 38.0, w);
+            let cfg = settings::read(host);
+            let r = split(x, sy + 62.0, w, 2);
+            widgets.add_button(Button::new(r[0], Text::literal(player_label(cfg.party_player)), |s: &mut ButtonState, h: &mut dyn ClientHost| {
+                if let Some(d) = settings::def("party_player") {
+                    settings::cycle(h, d);
+                }
+                s.label = Text::literal(player_label(settings::read(&*h).party_player));
+                remount(h);
+            }));
+            widgets.add_button(player_action(r[1], cfg.party_player));
+        }
+        Some(_) => {
+            let cfg = settings::read(host);
+            let r = split(x, sy + 14.0, w, 2);
+            widgets.add_button(Button::new(r[0], Text::literal(player_label(cfg.party_player)), |s: &mut ButtonState, h: &mut dyn ClientHost| {
+                if let Some(d) = settings::def("party_player") {
+                    settings::cycle(h, d);
+                }
+                s.label = Text::literal(player_label(settings::read(&*h).party_player));
+                remount(h);
+            }));
+            widgets.add_button(player_action(r[1], cfg.party_player));
+        }
+        None => {}
+    }
+    let f = split(x, win.foot(), w, 3);
+    let in_party = snap.party.is_some();
+    let start = button([f[0][0], f[0][1], f[0][2] + GAP + f[1][2], BTN_H], tr("sunnylyrics.panel.party_start", "Start your own party"), |h| super::party::send(h, ToServer::Start));
+    if ok {
+        widgets.add_button(start.active(!in_party));
+    } else {
+        widgets.add_button(Button::inactive([f[0][0], f[0][1], f[0][2] + GAP + f[1][2], BTN_H], Text::literal(tr("sunnylyrics.panel.party_unavailable", "Needs the mod on the server"))));
+    }
+    widgets.add_button(button(f[2], tr("gui.back", "Back"), |h| show_page(h, MAIN)));
+}
+
+fn player_label(p: PartyPlayer) -> String {
+    let name = match p {
+        PartyPlayer::Off => tr("sunnylyrics.option.player_off", "Off"),
+        PartyPlayer::Spotify => tr("sunnylyrics.option.player_spotify", "Spotify"),
+        PartyPlayer::Kopuz => tr("sunnylyrics.option.player_kopuz", "Kopuz"),
+    };
+    tr("sunnylyrics.panel.player_button", "Play on: %s").replace("%s", &name)
+}
+
+/// The second member button: Spotify set-up / connect / resume, or Kopuz's hint.
+fn player_action(r: [f32; 4], p: PartyPlayer) -> Button {
+    match p {
+        PartyPlayer::Spotify => {
+            crate::spotify::reload_client_id();
+            let sp = crate::spotify::view();
+            if !sp.configured {
+                button(r, tr("sunnylyrics.spotify.set_up", "Set up Spotify…"), |_| crate::spotify::open_setup())
+            } else if sp.login == crate::spotify::Login::Waiting {
+                Button::inactive(r, Text::literal(tr("sunnylyrics.spotify.waiting", "Waiting for the browser…")))
+            } else if sp.connected && sp.skipped {
+                button(r, tr("sunnylyrics.spotify.resume", "Resume party song"), |_| crate::spotify::resume())
+            } else if sp.connected {
+                button(r, tr("sunnylyrics.spotify.disconnect", "Disconnect Spotify"), |_| crate::spotify::disconnect())
+            } else {
+                button(r, tr("sunnylyrics.spotify.connect", "Connect Spotify"), |_| crate::spotify::connect())
+            }
+        }
+        PartyPlayer::Kopuz => button(r, tr("sunnylyrics.kopuz.get", "Get Kopuz…"), |_| crate::platform::open_url("https://kopuz.moe/")),
+        PartyPlayer::Off => Button::inactive(r, Text::literal(tr("sunnylyrics.panel.player_off_hint", "Lyrics only"))),
+    }
+}
+
+fn draw_parties(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenView<'_>, snap: &Snap, cfg: &settings::Cfg) {
+    let (win, rows, _) = parties_win(screen, snap);
+    frame(d, win, &tr("sunnylyrics.panel.page_parties", "Listening parties"));
+    let (x, w, t) = (win.cx(), win.cw(), win.top());
+    let n = snap.parties.len();
+    let count = match n {
+        0 => tr("sunnylyrics.panel.party_none", "No parties yet"),
+        1 => tr("sunnylyrics.panel.parties_one", "1 party on this server"),
+        _ => tr("sunnylyrics.panel.parties_n", "%s parties on this server").replace("%s", &n.to_string()),
+    };
+    heading(d, [x, t], w, &count);
+    if n == 0 {
+        d.text(&fit(&*d, &tr("sunnylyrics.panel.parties_empty", "Start one below: everyone who joins hears your song."), w), [x, t + 20.0], GREY, false);
+    }
+    let text_w = w - 56.0 - 8.0;
+    for (i, p) in snap.parties.iter().take(rows).enumerate() {
+        let ry = t + 14.0 + i as f32 * ROW_H;
+        let mine = my_part(snap, &p.host_name) > 0;
+        if mine {
+            d.fill([x - 4.0, ry - 2.0, w + 8.0, ROW_H], theme::argb(theme::ACCENT, 0.3));
+        }
+        // Listeners besides the host (the server counts the host too), as "Your party · n listening" does.
+        let others = p.listeners.saturating_sub(1);
+        let listening = if others == 1 { tr("sunnylyrics.panel.listening_one", "1 listening") } else { tr("sunnylyrics.panel.listening_n", "%s listening").replace("%s", &others.to_string()) };
+        d.text(&fit(&*d, &format!("{} · {listening}", p.host_name), text_w), [x, ry + 1.0], if mine { SUNNY } else { WHITE }, true);
+        let song = if p.title.is_empty() {
+            tr("sunnylyrics.panel.party_quiet", "Nothing playing")
+        } else {
+            let pause = if p.playing { "♪ " } else { "❚❚ " };
+            if p.artist.is_empty() { format!("{pause}{}", p.title) } else { format!("{pause}{} — {}", p.title, p.artist) }
+        };
+        d.text(&fit(&*d, &song, text_w), [x, ry + 11.0], GREY, false);
+    }
+    if n > rows {
+        let more = tr("sunnylyrics.panel.parties_more", "+%s more").replace("%s", &(n - rows).to_string());
+        let mw = d.text_width(&more);
+        d.text(&more, [x + w - mw, t], GREY, false);
+    }
+    let shown = n.clamp(1, rows);
+    let sy = t + 14.0 + shown as f32 * ROW_H + 4.0;
+    let status = |d: &mut dyn DrawContext, y: f32| {
+        let msg = crate::kopuz::message().map(|(k, en)| tr(k, en)).or_else(|| crate::spotify::view().message.map(|(k, en)| tr(&k, &en)));
+        if let Some(m) = msg {
+            d.text(&fit(&*d, &m, w), [x, y], GREY, false);
+        }
+    };
+    match &snap.party {
+        Some(p) if p.is_host => {
+            heading(d, [x, sy], w, &tr("sunnylyrics.panel.host_controls", "Your party · %s listening").replace("%s", &p.member_list.len().to_string()));
+            status(d, sy + 62.0);
+            for (i, (_, name, co)) in p.member_list.iter().take(member_rows(p)).enumerate() {
+                let ry = sy + 62.0 + 12.0 + i as f32 * ROW_H;
+                let label = if *co { format!("{name} · {}", tr("sunnylyrics.party.co_host", "co-host")) } else { name.clone() };
+                d.text(&fit(&*d, &label, w - 2.0 * 62.0 - 10.0), [x, ry + 6.0], WHITE, true);
+            }
+            if p.member_list.len() > member_rows(p) {
+                let more = tr("sunnylyrics.panel.parties_more", "+%s more").replace("%s", &(p.member_list.len() - member_rows(p)).to_string());
+                d.text(&more, [x, sy + 62.0 + 12.0 + member_rows(p) as f32 * ROW_H], GREY, false);
+            }
+        }
+        Some(p) if p.co_host => {
+            heading(d, [x, sy], w, &tr("sunnylyrics.panel.co_host_heading", "Co-hosting with %s").replace("%s", &p.host));
+            status(d, sy + 86.0);
+        }
+        Some(p) => {
+            heading(d, [x, sy], w, &tr("sunnylyrics.panel.member_heading", "Listening with %s").replace("%s", &p.host));
+            let hint = match cfg.party_player {
+                PartyPlayer::Off => tr("sunnylyrics.panel.member_off", "Lyrics follow the host. Pick a player to hear the song too."),
+                PartyPlayer::Spotify => tr("sunnylyrics.panel.member_spotify", "Your Spotify plays the host's song."),
+                PartyPlayer::Kopuz => tr("sunnylyrics.panel.member_kopuz", "Kopuz plays the host's song when it can find it."),
+            };
+            let msg = crate::kopuz::message().map(|(k, en)| tr(k, en));
+            d.text(&fit(&*d, &msg.unwrap_or(hint), w), [x, sy + 38.0], GREY, false);
+        }
+        None => {}
+    }
+    let _ = host;
+}
+
+// ---- Settings ----------------------------------------------------------------------------------------------------
+
+/// Rows the screen fits under the tabs (3..=10).
+fn settings_rows(screen: &ScreenView<'_>) -> usize {
+    let room = screen.rect[3] - 4.0 - (TITLE_H + 6.0 + 6.0 + BTN_H + PAD) - 24.0 - 22.0;
+    ((room / SET_ROW).floor() as usize).clamp(3, 10)
+}
+
+fn tab_defs() -> Vec<&'static Def> {
+    let tab = PAGES[(TAB.load(Ordering::Relaxed) as usize).min(PAGES.len() - 1)].0;
+    settings::DEFS.iter().filter(|d| d.page == tab).collect()
+}
+
+/// The defs shown now (this slice of the tab) and the number of slices.
+fn shown_defs(screen: &ScreenView<'_>) -> (Vec<&'static Def>, usize, usize) {
+    let all = tab_defs();
+    let per = settings_rows(screen);
+    let slices = all.len().div_ceil(per).max(1);
+    let slice = (SLICE.load(Ordering::Relaxed) as usize).min(slices - 1);
+    (all.into_iter().skip(slice * per).take(per).collect(), slice, slices)
+}
+
+fn settings_win(screen: &ScreenView<'_>) -> Win {
+    let per = settings_rows(screen);
+    let most = PAGES.iter().map(|p| settings::DEFS.iter().filter(|d| d.page == p.0).count()).max().unwrap_or(1).min(per);
+    window(screen, 24.0 + most as f32 * SET_ROW + 22.0)
+}
+
+const CTRL_W: f32 = 132.0;
+
+fn init_settings(host: &dyn ClientHost, screen: &ScreenView<'_>, widgets: &mut dyn ScreenWidgets) {
+    let win = settings_win(screen);
+    let (x, w, t) = (win.cx(), win.cw(), win.top());
+    let current = TAB.load(Ordering::Relaxed) as usize;
+    for (i, r) in split(x, t, w, PAGES.len()).into_iter().enumerate() {
+        let (_, k, en) = PAGES[i];
+        let b = Button::new(r, Text::literal(tr(k, en)), move |_s: &mut ButtonState, h: &mut dyn ClientHost| {
+            TAB.store(i as u8, Ordering::Relaxed);
+            SLICE.store(0, Ordering::Relaxed);
+            remount(h);
+        });
+        widgets.add_button(b.active(i != current));
+    }
+    let (defs, slice, slices) = shown_defs(screen);
+    let cx = x + w - CTRL_W;
+    for (i, d) in defs.into_iter().enumerate() {
+        let y = t + 26.0 + i as f32 * SET_ROW;
+        match d.kind {
+            Kind::Range(..) => {
+                let small = 20.0;
+                let items: [(&str, f64, f32); 4] = [("«", -10.0, cx), ("‹", -1.0, cx + small + 2.0), ("›", 1.0, cx + CTRL_W - 2.0 * small - 2.0), ("»", 10.0, cx + CTRL_W - small)];
+                for (label, steps, bx) in items {
+                    widgets.add_button(Button::new([bx, y, small, BTN_H], Text::literal(label), move |_s: &mut ButtonState, h: &mut dyn ClientHost| settings::step(h, d, steps)));
+                }
+            }
+            Kind::Colour(_) => {
+                widgets.add_button(Button::new([cx + 26.0, y, CTRL_W - 26.0, BTN_H], Text::literal(tr("sunnylyrics.settings.choose_colour", "Choose…")), move |_s: &mut ButtonState, h: &mut dyn ClientHost| {
+                    open_picker(h, d)
+                }));
+            }
+            _ => {
+                widgets.add_button(Button::new([cx, y, CTRL_W, BTN_H], Text::literal(settings::value_text(host, d)), move |s: &mut ButtonState, h: &mut dyn ClientHost| {
+                    settings::cycle(h, d);
+                    s.label = Text::literal(settings::value_text(&*h, d));
+                }));
+            }
+        }
+    }
+    let f = split(x, win.foot(), w, 4);
+    widgets.add_button(button(f[0], tr("sunnylyrics.panel.lyrics_button", "Lyrics panel"), |h| show_page(h, MAIN)));
+    widgets.add_button(button(f[1], tr("sunnylyrics.settings.reset_tab", "Reset tab"), |h| {
+        for d in tab_defs() {
+            settings::reset(h, d);
+        }
+        remount(h);
+    }));
+    if slices > 1 {
+        let next = (slice + 1) % slices;
+        widgets.add_button(Button::new(f[2], Text::literal(tr("sunnylyrics.settings.more", "More (%s)").replace("%s", &format!("{}/{}", next + 1, slices))), move |_s: &mut ButtonState, h: &mut dyn ClientHost| {
+            SLICE.store(next as u8, Ordering::Relaxed);
+            remount(h);
+        }));
+    }
+    widgets.add_button(button(f[3], tr("gui.done", "Done"), |h| h.mod_screen_close(MOD_ID)));
+}
+
+fn draw_settings(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenView<'_>) {
+    let win = settings_win(screen);
+    frame(d, win, &tr("sunnylyrics.panel.page_settings", "Settings"));
+    let (x, w, t) = (win.cx(), win.cw(), win.top());
+    let (defs, _, _) = shown_defs(screen);
+    let cx = x + w - CTRL_W;
+    let mut hover: Option<&Def> = None;
+    for (i, def) in defs.iter().enumerate() {
+        let y = t + 26.0 + i as f32 * SET_ROW;
+        if i % 2 == 1 {
+            d.fill([x - 4.0, y - 1.0, w + 8.0, SET_ROW], theme::argb(theme::TEXT, 0.06));
+        }
+        let [mx, my] = screen.mouse;
+        if mx >= x && mx < x + w && my >= y - 1.0 && my < y + SET_ROW - 1.0 {
+            hover = Some(def);
+        }
+        let label = tr(def.label.0, def.label.1);
+        d.text(&fit(&*d, &label, w - CTRL_W - 6.0), [x, y + 6.0], WHITE, true);
+        match def.kind {
+            Kind::Range(..) => {
+                let v = settings::value_text(host, def);
+                let vw = d.text_width(&v);
+                d.fill([cx + 44.0, y, CTRL_W - 88.0, BTN_H], 0x60000000);
+                d.text(&v, [cx + CTRL_W / 2.0 - vw / 2.0, y + 6.0], SUNNY, true);
+            }
+            Kind::Colour(_) => {
+                let c = settings::col(host, def.key);
+                d.fill([cx, y, 20.0, BTN_H], 0xFF00_0000);
+                d.fill([cx + 1.0, y + 1.0, 18.0, BTN_H - 2.0], 0xFF00_0000 | c);
+            }
+            _ => {}
+        }
+    }
+    // The hint line: the hovered setting's tooltip, or how to use the page.
+    let hint = match hover.and_then(|d| d.tip) {
+        Some((k, en)) => tr(k, en),
+        None => tr("sunnylyrics.settings.hint", "Point at a setting for help. ‹ › step, « » step ×10."),
+    };
+    let hy = win.foot() - 24.0;
+    for (i, line) in wrap2(&*d, &hint, w).iter().enumerate() {
+        d.text_scaled(line, [x, hy + i as f32 * 8.0], 0.75, if hover.is_some() { GREY } else { DIM }, false);
+    }
+}
+
+// ---- Colour picker (2026-11-27 feedback: "better than next next next") ------------------------------------------
+// A saturation/brightness square, a hue bar, presets, a hex field and a preview. Clicks and drags on the square and
+// bars come through the screen mouse hooks (which can't change settings), so the picked colour waits in PICK until
+// "Use colour".
+
+/// The setting being picked and the colour so far as (hue, saturation, value), each 0..1.
+static PICK: Mutex<Option<(&'static str, [f32; 3])>> = Mutex::new(None);
+
+fn pick() -> Option<(&'static str, [f32; 3])> {
+    *PICK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn set_pick(hsv: [f32; 3]) {
+    if let Some(p) = PICK.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        p.1 = [hsv[0].rem_euclid(1.0), hsv[1].clamp(0.0, 1.0), hsv[2].clamp(0.0, 1.0)];
+    }
+}
+
+fn pick_rgb(hsv: [f32; 3]) -> u32 {
+    crate::logic::style::hsv(hsv[0], hsv[1], hsv[2]) & 0xFF_FFFF
+}
+
+/// Open the picker for colour setting `d`.
+fn open_picker(h: &mut dyn ClientHost, d: &'static Def) {
+    let (hh, s, v) = crate::logic::style::to_hsv(settings::col(&*h, d.key));
+    *PICK.lock().unwrap_or_else(|e| e.into_inner()) = Some((d.key, [hh, s, v]));
+    show_page(h, PICKER);
+}
+
+const PICK_BODY: f32 = 150.0;
+
+struct PickLayout {
+    win: Win,
+    square: [f32; 4],
+    hue: [f32; 4],
+    preview: [f32; 4],
+    presets: Vec<[f32; 4]>,
+    field: [f32; 4],
+}
+
+fn pick_layout(screen: &ScreenView<'_>) -> PickLayout {
+    let win = window(screen, PICK_BODY);
+    let (x, w, t) = (win.cx(), win.cw(), win.top());
+    let sq_w = (w - 70.0).floor();
+    let square = [x, t + 14.0, sq_w, 80.0];
+    let hue = [x, t + 100.0, sq_w, 10.0];
+    let preview = [x + sq_w + 8.0, t + 14.0, w - sq_w - 8.0, 40.0];
+    let n = settings::COLOURS.len() as f32;
+    let pw = ((w - (n - 1.0) * 3.0) / n).floor();
+    let presets = (0..settings::COLOURS.len()).map(|i| [x + i as f32 * (pw + 3.0), t + 118.0, pw, 12.0]).collect();
+    let field = [x + sq_w + 8.0, t + 60.0, w - sq_w - 8.0, BTN_H];
+    PickLayout { win, square, hue, preview, presets, field }
+}
+
+fn inside(r: [f32; 4], [mx, my]: [f32; 2]) -> bool {
+    mx >= r[0] && my >= r[1] && mx < r[0] + r[2] && my < r[1] + r[3]
+}
+
+fn init_picker(screen: &ScreenView<'_>, widgets: &mut dyn ScreenWidgets) {
+    let l = pick_layout(screen);
+    let hex = pick().map_or(String::new(), |p| format!("{:06X}", pick_rgb(p.1)));
+    let _ = hex;
+    let field = TextField::new(l.field, 7).hint(Text::literal(tr("sunnylyrics.picker.hex_hint", "Type a hex code"))).on_change(|text: &str, _h: &mut dyn ClientHost| {
+        let t = text.trim().trim_start_matches('#');
+        if t.len() == 6
+            && let Ok(v) = u32::from_str_radix(t, 16)
+        {
+            let (h, s, v) = crate::logic::style::to_hsv(v);
+            set_pick([h, s, v]);
+        }
+    });
+    widgets.add_text_field(field);
+    let f = split(l.win.cx(), l.win.foot(), l.win.cw(), 3);
+    widgets.add_button(button(f[0], tr("sunnylyrics.picker.use", "Use colour"), |h| {
+        if let Some((key, hsv)) = pick()
+            && let Some(d) = settings::def(key)
+        {
+            settings::set_colour(h, d, pick_rgb(hsv));
+        }
+        show_page(h, SETTINGS);
+    }));
+    widgets.add_button(button(f[1], tr("sunnylyrics.picker.default", "Default"), |h| {
+        if let Some((key, _)) = pick()
+            && let Some(d) = settings::def(key)
+            && let Kind::Colour(v) = d.kind
+        {
+            let (hh, s, vv) = crate::logic::style::to_hsv(v);
+            set_pick([hh, s, vv]);
+        }
+        remount(h);
+    }));
+    widgets.add_button(button(f[2], tr("gui.cancel", "Cancel"), |h| show_page(h, SETTINGS)));
+}
+
+fn draw_picker(d: &mut dyn DrawContext, screen: &ScreenView<'_>) {
+    let l = pick_layout(screen);
+    let Some((key, hsv)) = pick() else { return };
+    let name = settings::def(key).map_or(String::new(), |d| tr(d.label.0, d.label.1));
+    frame(d, l.win, &name);
+    let (x, w, t) = (l.win.cx(), l.win.cw(), l.win.top());
+    heading(d, [x, t], w, &tr("sunnylyrics.picker.title", "Pick a colour"));
+    // The square: saturation left to right, brightness top to bottom, for the hue.
+    let [sx, sy, sw, sh] = l.square;
+    let cols = (sw / 2.0) as usize;
+    for i in 0..cols {
+        let s = i as f32 / (cols - 1).max(1) as f32;
+        let top = 0xFF00_0000 | crate::logic::style::hsv(hsv[0], s, 1.0);
+        d.fill_gradient([sx + i as f32 * 2.0, sy, 2.0, sh], top, 0xFF00_0000);
+    }
+    let mark = [sx + hsv[1] * (sw - 1.0), sy + (1.0 - hsv[2]) * (sh - 1.0)];
+    d.fill([mark[0] - 3.0, mark[1], 7.0, 1.0], 0xFFFF_FFFF);
+    d.fill([mark[0], mark[1] - 3.0, 1.0, 7.0], 0xFFFF_FFFF);
+    // The hue bar.
+    let [hx, hy, hw, hh] = l.hue;
+    let segs = (hw / 2.0) as usize;
+    for i in 0..segs {
+        let c = 0xFF00_0000 | crate::logic::style::hsv(i as f32 / segs as f32, 1.0, 1.0);
+        d.fill([hx + i as f32 * 2.0, hy, 2.0, hh], c);
+    }
+    let hm = hx + hsv[0] * (hw - 1.0);
+    d.fill([hm - 1.0, hy - 2.0, 3.0, hh + 4.0], 0xFFFF_FFFF);
+    d.fill([hm, hy - 1.0, 1.0, hh + 2.0], 0xFF00_0000);
+    // Preview, with the lyric text on it.
+    let rgb = pick_rgb(hsv);
+    d.fill(l.preview, 0xFF00_0000 | rgb);
+    // The colour's hex code under the field (the field itself is for typing one).
+    let code = format!("#{rgb:06X}");
+    d.text(&code, [l.field[0] + 2.0, l.field[1] + BTN_H + 4.0], WHITE, false);
+    let sample = "♪ La la";
+    let tw = d.text_width(sample);
+    let dark = crate::logic::style::to_hsv(rgb).2 > 0.6;
+    d.text(sample, [l.preview[0] + (l.preview[2] - tw) / 2.0, l.preview[1] + 16.0], if dark { 0xFF20_1A1C } else { 0xFFFF_FFFF }, false);
+    // Presets.
+    for (r, c) in l.presets.iter().zip(settings::COLOURS) {
+        d.fill(*r, theme::argb(theme::STROKE, 0.5));
+        d.fill([r[0] + 1.0, r[1] + 1.0, r[2] - 2.0, r[3] - 2.0], 0xFF00_0000 | c);
+    }
+    d.text_scaled(&tr("sunnylyrics.picker.hint", "Click or drag on the square and the bar, pick a preset, or type a hex code."), [x, t + 136.0], 0.75, GREY, false);
+}
+
+/// A click or drag on the picker (screen mouse hooks). True when it was ours.
+pub fn picker_mouse(screen: &ScreenView<'_>) -> bool {
+    if page() != PICKER || pick().is_none() {
+        return false;
+    }
+    let l = pick_layout(screen);
+    let m = screen.mouse;
+    let Some((_, mut hsv)) = pick() else { return false };
+    if inside([l.square[0] - 2.0, l.square[1] - 2.0, l.square[2] + 4.0, l.square[3] + 4.0], m) {
+        hsv[1] = (m[0] - l.square[0]) / (l.square[2] - 1.0);
+        hsv[2] = 1.0 - (m[1] - l.square[1]) / (l.square[3] - 1.0);
+    } else if inside([l.hue[0] - 2.0, l.hue[1] - 3.0, l.hue[2] + 4.0, l.hue[3] + 6.0], m) {
+        hsv[0] = ((m[0] - l.hue[0]) / (l.hue[2] - 1.0)).clamp(0.0, 0.999);
+    } else if let Some(i) = l.presets.iter().position(|r| inside(*r, m)) {
+        let (h, s, v) = crate::logic::style::to_hsv(settings::COLOURS[i]);
+        hsv = [h, s, v];
+    } else {
+        return false;
+    }
+    set_pick(hsv);
+    true
+}

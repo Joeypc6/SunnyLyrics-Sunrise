@@ -1,0 +1,763 @@
+//! Listening parties (spec 04): the wire format, the server's checks and its list of parties (several at once, one per
+//! host). No Sunrise types; the game side turns the outgoing list into payload sends. The server holds the truth:
+//! clients only ask to start, end, join or leave, and the host sends its song.
+
+use std::collections::HashMap;
+
+pub const C2S: &str = "sunnylyrics:party_c2s";
+pub const S2C: &str = "sunnylyrics:party_s2c";
+pub const MAX_STR: usize = 200;
+const MAX_MS: i64 = 24 * 3600 * 1000;
+pub const MAX_PER_SECOND: u32 = 8;
+/// At most this many parties in the list sent to clients (the newest kept).
+pub const MAX_LISTED: usize = 32;
+
+/// A song as the host plays it. An empty title means the host isn't playing anything.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SongState {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_ms: i64,
+    pub position_ms: i64,
+    pub playing: bool,
+    pub rate: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ToServer {
+    Start,
+    End,
+    /// Join the party hosted by this player.
+    Join(u128),
+    Leave,
+    State(SongState),
+    /// The host makes this member the host (2026-11-27: "give others control over the host").
+    Handover(u128),
+    /// The host lets this member control the host's player too, or stops it ("dual hosting").
+    SetCoHost(u128, bool),
+    /// A co-host asks the host's player to do this.
+    Control(PartyControl),
+}
+
+/// What a co-host can ask the host's player to do.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PartyControl {
+    Previous,
+    PlayPause,
+    Next,
+    SeekBy(i64),
+    /// Find and play this song (the host's Spotify or Kopuz).
+    Play(String),
+}
+
+/// One member as the host and co-hosts see them: (id, name, co-host).
+pub type Member = (u128, String, bool);
+
+pub const REFUSED_ALREADY_ON: u8 = 1;
+pub const REFUSED_NO_PARTY: u8 = 2;
+
+/// One line of the party list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartyInfo {
+    pub host: u128,
+    pub host_name: String,
+    pub title: String,
+    pub artist: String,
+    pub listeners: u16,
+    pub playing: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ToClient {
+    Invite { host: String },
+    Joined { host: String, is_host: bool },
+    State { host: String, members: u16, song: SongState },
+    Ended,
+    Refused { reason: u8, host: String },
+    /// Every party on the server, live.
+    List(Vec<PartyInfo>),
+    /// The party's members (host and co-hosts get it).
+    Members(Vec<Member>),
+    /// You are (or are no longer) a co-host.
+    Role { co_host: bool },
+    /// (Host only) a co-host's request for your player.
+    Control { cmd: PartyControl, from: String },
+}
+
+fn put_control(b: &mut Vec<u8>, c: &PartyControl) {
+    match c {
+        PartyControl::Previous => b.push(1),
+        PartyControl::PlayPause => b.push(2),
+        PartyControl::Next => b.push(3),
+        PartyControl::SeekBy(ms) => {
+            b.push(4);
+            b.extend_from_slice(&ms.clamp(&-600_000, &600_000).to_le_bytes());
+        }
+        PartyControl::Play(q) => {
+            b.push(5);
+            put_str(b, q);
+        }
+    }
+}
+
+// ---- Wire --------------------------------------------------------------------------------------------------------
+
+fn put_str(b: &mut Vec<u8>, s: &str) {
+    let s = cut(s);
+    let bytes = s.as_bytes();
+    b.extend_from_slice(&(bytes.len() as u16).to_le_bytes());
+    b.extend_from_slice(bytes);
+}
+
+fn put_song(b: &mut Vec<u8>, s: &SongState) {
+    put_str(b, &s.title);
+    put_str(b, &s.artist);
+    put_str(b, &s.album);
+    b.extend_from_slice(&s.duration_ms.to_le_bytes());
+    b.extend_from_slice(&s.position_ms.to_le_bytes());
+    b.push(s.playing as u8);
+    b.extend_from_slice(&s.rate.to_le_bytes());
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl Reader<'_> {
+    fn take(&mut self, n: usize) -> Option<&[u8]> {
+        if self.0.len() < n {
+            return None;
+        }
+        let (a, b) = self.0.split_at(n);
+        self.0 = b;
+        Some(a)
+    }
+    fn u8(&mut self) -> Option<u8> {
+        self.take(1).map(|b| b[0])
+    }
+    fn u16(&mut self) -> Option<u16> {
+        self.take(2).map(|b| u16::from_le_bytes([b[0], b[1]]))
+    }
+    fn u128(&mut self) -> Option<u128> {
+        self.take(16).map(|b| u128::from_le_bytes(b.try_into().unwrap_or([0; 16])))
+    }
+    fn i64(&mut self) -> Option<i64> {
+        self.take(8).map(|b| i64::from_le_bytes(b.try_into().unwrap_or([0; 8])))
+    }
+    fn f32(&mut self) -> Option<f32> {
+        self.take(4).map(|b| f32::from_le_bytes(b.try_into().unwrap_or([0; 4])))
+    }
+    fn str(&mut self) -> Option<String> {
+        let n = self.u16()? as usize;
+        Some(String::from_utf8_lossy(self.take(n)?).into_owned())
+    }
+    fn control(&mut self) -> Option<PartyControl> {
+        Some(match self.u8()? {
+            1 => PartyControl::Previous,
+            2 => PartyControl::PlayPause,
+            3 => PartyControl::Next,
+            4 => PartyControl::SeekBy(self.i64()?.clamp(-600_000, 600_000)),
+            5 => PartyControl::Play(self.str()?),
+            _ => return None,
+        })
+    }
+
+    fn song(&mut self) -> Option<SongState> {
+        Some(SongState {
+            title: self.str()?,
+            artist: self.str()?,
+            album: self.str()?,
+            duration_ms: self.i64()?,
+            position_ms: self.i64()?,
+            playing: self.u8()? != 0,
+            rate: self.f32()?,
+        })
+    }
+}
+
+impl ToServer {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut b = Vec::new();
+        match self {
+            ToServer::Start => b.push(1),
+            ToServer::End => b.push(2),
+            ToServer::Join(host) => {
+                b.push(3);
+                b.extend_from_slice(&host.to_le_bytes());
+            }
+            ToServer::Leave => b.push(4),
+            ToServer::State(s) => {
+                b.push(5);
+                put_song(&mut b, s);
+            }
+            ToServer::Handover(m) => {
+                b.push(6);
+                b.extend_from_slice(&m.to_le_bytes());
+            }
+            ToServer::SetCoHost(m, on) => {
+                b.push(7);
+                b.extend_from_slice(&m.to_le_bytes());
+                b.push(*on as u8);
+            }
+            ToServer::Control(c) => {
+                b.push(8);
+                put_control(&mut b, c);
+            }
+        }
+        b
+    }
+
+    pub fn decode(b: &[u8]) -> Option<Self> {
+        let mut r = Reader(b);
+        Some(match r.u8()? {
+            1 => ToServer::Start,
+            2 => ToServer::End,
+            3 => ToServer::Join(r.u128()?),
+            4 => ToServer::Leave,
+            5 => ToServer::State(r.song()?),
+            6 => ToServer::Handover(r.u128()?),
+            7 => ToServer::SetCoHost(r.u128()?, r.u8()? != 0),
+            8 => ToServer::Control(r.control()?),
+            _ => return None,
+        })
+    }
+}
+
+impl ToClient {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut b = Vec::new();
+        match self {
+            ToClient::Invite { host } => {
+                b.push(10);
+                put_str(&mut b, host);
+            }
+            ToClient::Joined { host, is_host } => {
+                b.push(11);
+                put_str(&mut b, host);
+                b.push(*is_host as u8);
+            }
+            ToClient::State { host, members, song } => {
+                b.push(12);
+                put_str(&mut b, host);
+                b.extend_from_slice(&members.to_le_bytes());
+                put_song(&mut b, song);
+            }
+            ToClient::Ended => b.push(13),
+            ToClient::Refused { reason, host } => {
+                b.push(14);
+                b.push(*reason);
+                put_str(&mut b, host);
+            }
+            ToClient::List(list) => {
+                b.push(15);
+                b.extend_from_slice(&(list.len() as u16).to_le_bytes());
+                for p in list {
+                    b.extend_from_slice(&p.host.to_le_bytes());
+                    put_str(&mut b, &p.host_name);
+                    put_str(&mut b, &p.title);
+                    put_str(&mut b, &p.artist);
+                    b.extend_from_slice(&p.listeners.to_le_bytes());
+                    b.push(p.playing as u8);
+                }
+            }
+            ToClient::Members(list) => {
+                b.push(16);
+                let list = &list[..list.len().min(MAX_MEMBERS_SENT)];
+                b.extend_from_slice(&(list.len() as u16).to_le_bytes());
+                for (id, name, co) in list {
+                    b.extend_from_slice(&id.to_le_bytes());
+                    put_str(&mut b, name);
+                    b.push(*co as u8);
+                }
+            }
+            ToClient::Role { co_host } => {
+                b.push(17);
+                b.push(*co_host as u8);
+            }
+            ToClient::Control { cmd, from } => {
+                b.push(18);
+                put_control(&mut b, cmd);
+                put_str(&mut b, from);
+            }
+        }
+        b
+    }
+
+    pub fn decode(b: &[u8]) -> Option<Self> {
+        let mut r = Reader(b);
+        Some(match r.u8()? {
+            10 => ToClient::Invite { host: r.str()? },
+            11 => ToClient::Joined { host: r.str()?, is_host: r.u8()? != 0 },
+            12 => ToClient::State { host: r.str()?, members: r.u16()?, song: r.song()? },
+            13 => ToClient::Ended,
+            14 => ToClient::Refused { reason: r.u8()?, host: r.str()? },
+            15 => {
+                let n = r.u16()? as usize;
+                let mut list = Vec::with_capacity(n.min(MAX_LISTED));
+                for _ in 0..n {
+                    list.push(PartyInfo { host: r.u128()?, host_name: r.str()?, title: r.str()?, artist: r.str()?, listeners: r.u16()?, playing: r.u8()? != 0 });
+                }
+                ToClient::List(list)
+            }
+            16 => {
+                let n = (r.u16()? as usize).min(MAX_MEMBERS_SENT);
+                let mut list = Vec::with_capacity(n);
+                for _ in 0..n {
+                    list.push((r.u128()?, r.str()?, r.u8()? != 0));
+                }
+                ToClient::Members(list)
+            }
+            17 => ToClient::Role { co_host: r.u8()? != 0 },
+            18 => ToClient::Control { cmd: r.control()?, from: r.str()? },
+            _ => return None,
+        })
+    }
+}
+
+// ---- Checks ------------------------------------------------------------------------------------------------------
+
+fn cut(s: &str) -> String {
+    s.chars().take(MAX_STR).collect()
+}
+
+/// Server-only trust (spec 04 "The server"): every field within its limits.
+pub fn sanitize(s: SongState) -> SongState {
+    SongState {
+        title: cut(&s.title),
+        artist: cut(&s.artist),
+        album: cut(&s.album),
+        duration_ms: s.duration_ms.clamp(0, MAX_MS),
+        position_ms: s.position_ms.clamp(0, MAX_MS),
+        playing: s.playing,
+        rate: if s.rate.is_finite() { s.rate.clamp(0.25, 4.0) } else { 1.0 },
+    }
+}
+
+// ---- The server's parties ----------------------------------------------------------------------------------------
+
+/// At most this many members in a `Members` message.
+pub const MAX_MEMBERS_SENT: usize = 64;
+
+#[derive(Debug)]
+struct Party {
+    host: u128,
+    host_name: String,
+    /// The host first.
+    members: Vec<u128>,
+    last: Option<SongState>,
+    /// Members' names (from their join).
+    names: HashMap<u128, String>,
+    /// Members who may control the host's player.
+    co_hosts: Vec<u128>,
+}
+
+impl Party {
+    fn new(host: u128, host_name: String) -> Self {
+        let mut names = HashMap::new();
+        names.insert(host, host_name.clone());
+        Party { host, host_name, members: vec![host], last: None, names, co_hosts: Vec::new() }
+    }
+
+    fn member_list(&self) -> ToClient {
+        ToClient::Members(
+            self.members
+                .iter()
+                .filter(|&&m| m != self.host)
+                .map(|&m| (m, self.names.get(&m).cloned().unwrap_or_else(|| "?".into()), self.co_hosts.contains(&m)))
+                .collect(),
+        )
+    }
+
+    /// The host and co-hosts get the member list.
+    fn tell_members(&self, out: &mut Out) {
+        let l = self.member_list();
+        out.push((self.host, l.clone()));
+        out.extend(self.co_hosts.iter().map(|&c| (c, l.clone())));
+    }
+}
+
+/// Every party on the server (one per host), with per-player rate limits.
+#[derive(Debug, Default)]
+pub struct Server {
+    parties: Vec<Party>,
+    rate: HashMap<u128, (i64, u32)>,
+}
+
+pub type Out = Vec<(u128, ToClient)>;
+
+impl Server {
+    pub fn count(&self) -> usize {
+        self.parties.len()
+    }
+
+    pub fn members_of(&self, host: u128) -> usize {
+        self.parties.iter().find(|p| p.host == host).map_or(0, |p| p.members.len())
+    }
+
+    fn allow(&mut self, from: u128, now_ms: i64) -> bool {
+        let e = self.rate.entry(from).or_insert((now_ms, 0));
+        if now_ms - e.0 >= 1000 {
+            *e = (now_ms, 0);
+        }
+        e.1 += 1;
+        e.1 <= MAX_PER_SECOND
+    }
+
+    fn state_for(p: &Party) -> Option<ToClient> {
+        p.last.clone().map(|song| ToClient::State { host: p.host_name.clone(), members: p.members.len() as u16, song })
+    }
+
+    /// The list every client shows (newest last, at most MAX_LISTED).
+    pub fn list(&self) -> ToClient {
+        let skip = self.parties.len().saturating_sub(MAX_LISTED);
+        ToClient::List(
+            self.parties
+                .iter()
+                .skip(skip)
+                .map(|p| PartyInfo {
+                    host: p.host,
+                    host_name: p.host_name.clone(),
+                    title: p.last.as_ref().map(|s| s.title.clone()).unwrap_or_default(),
+                    artist: p.last.as_ref().map(|s| s.artist.clone()).unwrap_or_default(),
+                    listeners: p.members.len() as u16,
+                    playing: p.last.as_ref().is_some_and(|s| s.playing),
+                })
+                .collect(),
+        )
+    }
+
+    fn broadcast_list(&self, online: &[u128], out: &mut Out) {
+        let l = self.list();
+        out.extend(online.iter().map(|&p| (p, l.clone())));
+    }
+
+    /// Remove `who` from the party they are a member of (not one they host); true when they were in one.
+    fn leave_member(&mut self, who: u128, out: &mut Out, tell: bool) -> bool {
+        let Some(p) = self.parties.iter_mut().find(|p| p.host != who && p.members.contains(&who)) else { return false };
+        p.members.retain(|&m| m != who);
+        p.co_hosts.retain(|&m| m != who);
+        p.names.remove(&who);
+        p.tell_members(out);
+        if tell {
+            out.push((who, ToClient::Ended));
+        }
+        if let Some(s) = Self::state_for(p) {
+            out.extend(p.members.iter().filter(|&&m| m != p.host).map(|&m| (m, s.clone())));
+        }
+        true
+    }
+
+    /// End the party `host` hosts; true when there was one.
+    fn end(&mut self, host: u128, out: &mut Out, tell_host: bool) -> bool {
+        let Some(i) = self.parties.iter().position(|p| p.host == host) else { return false };
+        let p = self.parties.remove(i);
+        out.extend(p.members.into_iter().filter(|&m| tell_host || m != host).map(|m| (m, ToClient::Ended)));
+        true
+    }
+
+    /// A message from player `from` (named `name`), with the players online now.
+    pub fn handle(&mut self, from: u128, name: &str, msg: ToServer, online: &[u128], now_ms: i64) -> Out {
+        if !self.allow(from, now_ms) {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        let mut list_changed = false;
+        match msg {
+            ToServer::Start => {
+                if self.parties.iter().any(|p| p.host == from) {
+                    out.push((from, ToClient::Refused { reason: REFUSED_ALREADY_ON, host: cut(name) }));
+                } else {
+                    self.leave_member(from, &mut out, false);
+                    let host_name = cut(name);
+                    self.parties.push(Party::new(from, host_name.clone()));
+                    out.push((from, ToClient::Joined { host: host_name.clone(), is_host: true }));
+                    for &p in online.iter().filter(|&&p| p != from) {
+                        out.push((p, ToClient::Invite { host: host_name.clone() }));
+                    }
+                    list_changed = true;
+                }
+            }
+            ToServer::End => list_changed = self.end(from, &mut out, true),
+            ToServer::Join(host) => {
+                if !self.parties.iter().any(|p| p.host == host) || host == from {
+                    out.push((from, ToClient::Refused { reason: REFUSED_NO_PARTY, host: String::new() }));
+                } else {
+                    // One party at a time: a host joining another ends their own; a member moves.
+                    self.end(from, &mut out, false);
+                    self.leave_member(from, &mut out, false);
+                    let p = self.parties.iter_mut().find(|p| p.host == host).expect("checked above");
+                    if !p.members.contains(&from) {
+                        p.members.push(from);
+                    }
+                    p.names.insert(from, cut(name));
+                    out.push((from, ToClient::Joined { host: p.host_name.clone(), is_host: false }));
+                    p.tell_members(&mut out);
+                    // Everyone in it sees the new count; the newcomer gets the song at once.
+                    let p = self.parties.iter().find(|p| p.host == host).expect("checked above");
+                    if let Some(s) = Self::state_for(p) {
+                        out.extend(p.members.iter().filter(|&&m| m != p.host).map(|&m| (m, s.clone())));
+                    }
+                    list_changed = true;
+                }
+            }
+            ToServer::Leave => {
+                list_changed = self.end(from, &mut out, true) | self.leave_member(from, &mut out, true);
+            }
+            ToServer::Handover(to) => {
+                if let Some(p) = self.parties.iter_mut().find(|p| p.host == from)
+                    && to != from
+                    && p.members.contains(&to)
+                    && !self.parties.iter().any(|q| q.host == to)
+                {
+                    let p = self.parties.iter_mut().find(|p| p.host == from).expect("checked above");
+                    p.host = to;
+                    p.host_name = p.names.get(&to).cloned().unwrap_or_else(|| "?".into());
+                    p.co_hosts.retain(|&m| m != to);
+                    // The new host first in the list.
+                    p.members.retain(|&m| m != to);
+                    p.members.insert(0, to);
+                    for &m in &p.members {
+                        out.push((m, ToClient::Joined { host: p.host_name.clone(), is_host: m == to }));
+                    }
+                    for &c in &p.co_hosts {
+                        out.push((c, ToClient::Role { co_host: true }));
+                    }
+                    p.tell_members(&mut out);
+                    list_changed = true;
+                }
+            }
+            ToServer::SetCoHost(who, on) => {
+                if let Some(p) = self.parties.iter_mut().find(|p| p.host == from)
+                    && who != from
+                    && p.members.contains(&who)
+                {
+                    p.co_hosts.retain(|&m| m != who);
+                    if on {
+                        p.co_hosts.push(who);
+                    }
+                    out.push((who, ToClient::Role { co_host: on }));
+                    if !on {
+                        out.push((who, ToClient::Members(Vec::new())));
+                    }
+                    p.tell_members(&mut out);
+                }
+            }
+            ToServer::Control(cmd) => {
+                if let Some(p) = self.parties.iter().find(|p| p.co_hosts.contains(&from)) {
+                    let cmd = match cmd {
+                        PartyControl::Play(q) => PartyControl::Play(cut(&q)),
+                        c => c,
+                    };
+                    out.push((p.host, ToClient::Control { cmd, from: cut(name) }));
+                }
+            }
+            ToServer::State(song) => {
+                if let Some(p) = self.parties.iter_mut().find(|p| p.host == from) {
+                    let song = sanitize(song);
+                    // The list shows the song and whether it plays: send it again only when those change.
+                    list_changed = p.last.as_ref().is_none_or(|l| l.title != song.title || l.artist != song.artist || l.playing != song.playing);
+                    p.last = Some(song);
+                    if let Some(s) = Self::state_for(p) {
+                        out.extend(p.members.iter().filter(|&&m| m != from).map(|&m| (m, s.clone())));
+                    }
+                }
+            }
+        }
+        if list_changed {
+            self.broadcast_list(online, &mut out);
+        }
+        out
+    }
+
+    /// A player logged out (`online` no longer lists them): their party ends, or they leave the one they were in.
+    pub fn logout(&mut self, who: u128, online: &[u128]) -> Out {
+        self.rate.remove(&who);
+        let mut out = Vec::new();
+        let changed = self.end(who, &mut out, false) | self.leave_member(who, &mut out, false);
+        if changed {
+            self.broadcast_list(online, &mut out);
+        }
+        out.retain(|(to, _)| *to != who);
+        out
+    }
+
+    /// A player logged in: the list (with the parties to join).
+    pub fn login(&self, who: u128) -> Out {
+        vec![(who, self.list())]
+    }
+}
+
+/// Spec 04 "Members' timing": the member's own player counts when it plays the party's song.
+pub fn same_song(own_key: &str, own_duration_ms: i64, party_key: &str, party_duration_ms: i64) -> bool {
+    own_key == party_key && (own_duration_ms == 0 || party_duration_ms == 0 || (own_duration_ms - party_duration_ms).abs() <= 2000)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn song(t: &str) -> SongState {
+        SongState { title: t.into(), artist: "A".into(), album: "".into(), duration_ms: 200_000, position_ms: 5000, playing: true, rate: 1.0 }
+    }
+
+    fn lists(out: &Out) -> Vec<(u128, Vec<PartyInfo>)> {
+        out.iter().filter_map(|(to, m)| if let ToClient::List(l) = m { Some((*to, l.clone())) } else { None }).collect()
+    }
+
+    #[test]
+    fn t_pty_1_wire() {
+        for m in [ToServer::Start, ToServer::End, ToServer::Join(7 << 100 | 3), ToServer::Leave, ToServer::State(song("x"))] {
+            assert_eq!(ToServer::decode(&m.encode()), Some(m));
+        }
+        let info = PartyInfo { host: 9, host_name: "Kim".into(), title: "Song".into(), artist: "Band".into(), listeners: 3, playing: true };
+        let cs = [
+            ToClient::Invite { host: "Kim".into() },
+            ToClient::Joined { host: "Kim".into(), is_host: false },
+            ToClient::State { host: "Kim".into(), members: 3, song: song("é") },
+            ToClient::Ended,
+            ToClient::Refused { reason: 1, host: "Kim".into() },
+            ToClient::List(vec![info.clone(), PartyInfo { host: 1, ..info }]),
+            ToClient::List(vec![]),
+        ];
+        for m in cs {
+            let b = m.encode();
+            assert_eq!(ToClient::decode(&b), Some(m));
+            assert!(ToClient::decode(&b[..b.len() - 1]).is_none());
+        }
+        assert_eq!(ToServer::decode(&[5, 9]), None);
+        assert_eq!(ToServer::decode(&[3, 1]), None);
+        assert_eq!(ToServer::decode(&[]), None);
+    }
+
+    #[test]
+    fn t_pty_2_several_parties() {
+        let mut s = Server::default();
+        let online = [1, 2, 3, 4];
+        let out = s.handle(1, "One", ToServer::Start, &online, 0);
+        assert!(out.contains(&(1, ToClient::Joined { host: "One".into(), is_host: true })));
+        assert!(out.contains(&(2, ToClient::Invite { host: "One".into() })));
+        assert_eq!(lists(&out).len(), 4, "everyone gets the list");
+        let out = s.handle(2, "Two", ToServer::Start, &online, 0);
+        let l = &lists(&out)[0].1;
+        assert_eq!(l.iter().map(|p| p.host_name.as_str()).collect::<Vec<_>>(), vec!["One", "Two"]);
+        // A second start by the same host is refused.
+        assert_eq!(s.handle(1, "One", ToServer::Start, &online, 10)[0], (1, ToClient::Refused { reason: REFUSED_ALREADY_ON, host: "One".into() }));
+        assert_eq!(s.count(), 2);
+    }
+
+    #[test]
+    fn t_pty_3_join_moves() {
+        let mut s = Server::default();
+        let online = [1, 2, 3];
+        assert_eq!(s.handle(3, "Three", ToServer::Join(1), &online, 0)[0], (3, ToClient::Refused { reason: REFUSED_NO_PARTY, host: String::new() }));
+        s.handle(1, "One", ToServer::Start, &online, 0);
+        s.handle(2, "Two", ToServer::Start, &online, 0);
+        s.handle(1, "One", ToServer::State(song("x")), &online, 10);
+        let out = s.handle(3, "Three", ToServer::Join(1), &online, 20);
+        assert_eq!(out[0], (3, ToClient::Joined { host: "One".into(), is_host: false }));
+        assert!(out.contains(&(3, ToClient::State { host: "One".into(), members: 2, song: song("x") })));
+        // Moving to party 2 leaves party 1.
+        s.handle(3, "Three", ToServer::Join(2), &online, 30);
+        assert_eq!((s.members_of(1), s.members_of(2)), (1, 2));
+        // A host joining another party ends their own.
+        let out = s.handle(1, "One", ToServer::Join(2), &online, 40);
+        assert_eq!(s.count(), 1);
+        assert_eq!(s.members_of(2), 3);
+        assert!(lists(&out).iter().all(|(_, l)| l.len() == 1));
+    }
+
+    #[test]
+    fn t_pty_4_relay_and_list() {
+        let mut s = Server::default();
+        let online = [1, 2, 3];
+        s.handle(1, "Host", ToServer::Start, &online, 0);
+        s.handle(2, "Two", ToServer::Join(1), &online, 0);
+        let out = s.handle(1, "Host", ToServer::State(song("y")), &online, 2000);
+        let states: Vec<u128> = out.iter().filter(|(_, m)| matches!(m, ToClient::State { .. })).map(|o| o.0).collect();
+        assert_eq!(states, vec![2]);
+        assert_eq!(lists(&out)[0].1[0].title, "y", "a new song updates the list");
+        // The same song again: relayed, but no new list.
+        let out = s.handle(1, "Host", ToServer::State(song("y")), &online, 3000);
+        assert!(lists(&out).is_empty());
+        // A member's state is ignored.
+        assert!(s.handle(2, "Two", ToServer::State(song("z")), &online, 3000).is_empty());
+    }
+
+    #[test]
+    fn t_pty_5_sanitize() {
+        let s = sanitize(SongState { title: "a".repeat(500), position_ms: -5, rate: 9.0, ..song("") });
+        assert_eq!(s.title.chars().count(), MAX_STR);
+        assert_eq!(s.rate, 4.0);
+        assert_eq!(s.position_ms, 0);
+        assert_eq!(sanitize(SongState { rate: f32::NAN, ..song("") }).rate, 1.0);
+    }
+
+    #[test]
+    fn t_pty_6_rate_limit() {
+        let mut s = Server::default();
+        s.handle(1, "Host", ToServer::Start, &[1, 2], 0);
+        s.handle(2, "Two", ToServer::Join(1), &[1, 2], 0);
+        let mut relayed = 0;
+        for i in 0..20 {
+            relayed += s.handle(1, "Host", ToServer::State(song("x")), &[1, 2], 100 + i).iter().filter(|(_, m)| matches!(m, ToClient::State { .. })).count();
+        }
+        // The Start counted as one of the 8 in that second.
+        assert_eq!(relayed, 7);
+    }
+
+    #[test]
+    fn t_pty_7_logout_and_leave() {
+        let mut s = Server::default();
+        s.handle(1, "Host", ToServer::Start, &[1, 2, 3], 0);
+        s.handle(2, "Two", ToServer::Join(1), &[1, 2, 3], 0);
+        s.handle(3, "Three", ToServer::Join(1), &[1, 2, 3], 0);
+        s.logout(3, &[1, 2]);
+        assert_eq!(s.members_of(1), 2);
+        let out = s.handle(2, "Two", ToServer::Leave, &[1, 2], 2000);
+        assert!(out.contains(&(2, ToClient::Ended)));
+        s.handle(2, "Two", ToServer::Join(1), &[1, 2], 3000);
+        let out = s.logout(1, &[2]);
+        assert!(out.contains(&(2, ToClient::Ended)));
+        assert_eq!(lists(&out), vec![(2, vec![])], "the list empties when the host leaves");
+        assert_eq!(s.count(), 0);
+        assert_eq!(s.login(5), vec![(5, ToClient::List(vec![]))]);
+    }
+
+    #[test]
+    fn t_pty_8_same_song() {
+        assert!(same_song("a|b|100", 200_000, "a|b|100", 201_500));
+        assert!(!same_song("a|b|100", 200_000, "a|b|100", 205_000));
+        assert!(!same_song("a|c|100", 200_000, "a|b|100", 200_000));
+    }
+
+    #[test]
+    fn t_par_cohost() {
+        let mut s = Server::default();
+        let online = [1u128, 2, 3];
+        s.handle(1, "Host", ToServer::Start, &online, 0);
+        s.handle(2, "Bee", ToServer::Join(1), &online, 0);
+        s.handle(3, "Cat", ToServer::Join(1), &online, 0);
+        // Not a co-host yet: control is dropped.
+        let out = s.handle(2, "Bee", ToServer::Control(PartyControl::Next), &online, 2000);
+        assert!(out.is_empty());
+        // Only the host can make co-hosts.
+        assert!(s.handle(3, "Cat", ToServer::SetCoHost(2, true), &online, 2000).is_empty());
+        let out = s.handle(1, "Host", ToServer::SetCoHost(2, true), &online, 2000);
+        assert!(out.contains(&(2, ToClient::Role { co_host: true })));
+        assert!(out.contains(&(1, ToClient::Members(vec![(2, "Bee".into(), true), (3, "Cat".into(), false)]))));
+        let out = s.handle(2, "Bee", ToServer::Control(PartyControl::SeekBy(10_000)), &online, 4000);
+        assert_eq!(out, vec![(1, ToClient::Control { cmd: PartyControl::SeekBy(10_000), from: "Bee".into() })]);
+        // Handover: Cat hosts, everyone is told.
+        let out = s.handle(1, "Host", ToServer::Handover(3), &online, 6000);
+        assert!(out.contains(&(3, ToClient::Joined { host: "Cat".into(), is_host: true })));
+        assert!(out.contains(&(1, ToClient::Joined { host: "Cat".into(), is_host: false })));
+        assert_eq!(s.members_of(3), 3);
+        assert_eq!(s.members_of(1), 0);
+        // Wire round trip.
+        for m in [ToServer::Handover(7), ToServer::SetCoHost(9, true), ToServer::Control(PartyControl::Play("song".into()))] {
+            assert_eq!(ToServer::decode(&m.encode()), Some(m));
+        }
+        for m in [ToClient::Members(vec![(5, "A".into(), true)]), ToClient::Role { co_host: false }, ToClient::Control { cmd: PartyControl::PlayPause, from: "B".into() }] {
+            assert_eq!(ToClient::decode(&m.encode()), Some(m));
+        }
+    }
+}

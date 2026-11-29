@@ -1,0 +1,751 @@
+//! The lyrics engine: the media poller thread, lookups on their own threads, the cache, the song clock, and the
+//! snapshot the HUD, the world labels and the panel draw from. No Sunrise types; the game side feeds it settings.
+
+use crate::logic::cache::Lru;
+use crate::logic::clock::{Clock, Sample, Update};
+use crate::logic::lrc::{self, Line};
+use crate::logic::lrclib::{self, Found};
+use crate::logic::party::{self, SongState};
+use crate::logic::{local, names};
+use crate::platform::{self, MediaError, NowPlaying};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+/// Where the lyrics came from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Source {
+    Local(String),
+    Lrclib,
+    /// Kopuz's own lyrics, through its local API (spec 08).
+    Kopuz,
+}
+
+/// A lookup's result, as cached.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Entry {
+    Synced { text: Arc<str>, source: Source },
+    Plain { text: Arc<str>, source: Source },
+    Instrumental,
+    None,
+    /// Not found locally and online lookups are off.
+    OnlineOff,
+}
+
+/// Lines ready to show.
+#[derive(Debug)]
+pub struct Track {
+    pub lines: Vec<Line>,
+    pub source: Source,
+    /// Plain lyrics spread over the song.
+    pub estimated: bool,
+}
+
+impl Track {
+    pub fn line_at(&self, t: i64) -> Option<usize> {
+        self.lines.partition_point(|l| l.time_ms <= t).checked_sub(1)
+    }
+
+    /// The current line's text, if it isn't a gap.
+    pub fn line_at_text(&self, t: i64) -> Option<String> {
+        self.line_at(t).map(|i| self.lines[i].text.clone()).filter(|s| !s.is_empty())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Status {
+    NoSong(MediaError),
+    Searching,
+    Ready(Arc<Track>),
+    Instrumental,
+    NotFound,
+    /// Plain lyrics exist but the player chose not to show them, or the length is unknown.
+    PlainHidden,
+    Offline { tries: u32 },
+    OnlineOff,
+}
+
+/// The settings the engine needs (the rest are drawing settings).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EngineCfg {
+    pub fetch_online: bool,
+    pub use_local: bool,
+    pub spread_plain: bool,
+    pub offset_ms: i64,
+    pub lyrics_dir: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Song {
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_ms: i64,
+    pub app: String,
+    /// Identity for the cache and the nudges.
+    pub key: String,
+}
+
+/// This client's part in a listening party (spec 04).
+#[derive(Clone, Debug)]
+pub struct PartyClient {
+    pub host: String,
+    pub is_host: bool,
+    pub members: u16,
+    /// We may control the host's player.
+    pub co_host: bool,
+    /// The members (host and co-hosts see them): (id, name, co-host).
+    pub member_list: Vec<party::Member>,
+    /// The host's last song and the wall time it arrived.
+    feed: Option<(SongState, i64)>,
+}
+
+struct Engine {
+    media: Result<NowPlaying, MediaError>,
+    media_fresh: bool,
+    party: Option<PartyClient>,
+    party_fresh: bool,
+    /// Every party on the server, as the server last sent it.
+    parties: Vec<party::PartyInfo>,
+    invite: Option<String>,
+    own_synced: bool,
+    song: Option<Song>,
+    song_since: i64,
+    status: Status,
+    status_since: i64,
+    entry: Option<Entry>,
+    built_for: Option<bool>,
+    clock: Clock,
+    /// Bumped on a seek or a song change: the display resets its animations.
+    epoch: u64,
+    nudges: HashMap<String, i64>,
+    cache: Lru<Entry>,
+    lookup_gen: u64,
+    in_flight: bool,
+    offline_at: i64,
+}
+
+static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
+static RUN: AtomicBool = AtomicBool::new(false);
+
+fn engine() -> MutexGuard<'static, Option<Engine>> {
+    ENGINE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn with<R>(f: impl FnOnce(&mut Engine) -> R) -> R {
+    let mut g = engine();
+    let e = g.get_or_insert_with(|| Engine {
+        media: Err(MediaError::Nothing),
+        media_fresh: false,
+        party: None,
+        party_fresh: false,
+        parties: Vec::new(),
+        invite: None,
+        own_synced: false,
+        song: None,
+        song_since: 0,
+        status: Status::NoSong(MediaError::Nothing),
+        status_since: 0,
+        entry: None,
+        built_for: None,
+        clock: Clock::default(),
+        epoch: 0,
+        nudges: HashMap::new(),
+        cache: Lru::default(),
+        lookup_gen: 0,
+        in_flight: false,
+        offline_at: 0,
+    });
+    f(e)
+}
+
+/// Start the media poller (once).
+fn ensure_poller() {
+    if RUN.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("sunnylyrics-media".into()).spawn(|| {
+        while RUN.load(Ordering::Acquire) {
+            let m = platform::poll_media();
+            with(|e| {
+                e.media = m;
+                e.media_fresh = true;
+            });
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    });
+    if spawned.is_err() {
+        RUN.store(false, Ordering::Release);
+    }
+}
+
+/// Stop the poller and forget everything (leaving the game: spec 01 "Cache").
+pub fn shutdown() {
+    RUN.store(false, Ordering::Release);
+    *engine() = None;
+}
+
+fn song_of(np: &NowPlaying) -> Song {
+    let (title, artist) = names::split_browser_title(&np.title, &np.artist);
+    let key = format!("{}|{}|{}", names::key(&names::clean_artist(&artist)), names::key(&names::clean_title(&title)), (np.duration_ms + 1000) / 2000);
+    Song { title, artist, album: np.album.trim().to_string(), duration_ms: np.duration_ms, app: np.app.clone(), key }
+}
+
+/// Client tick: follow the media session, start lookups, retry when offline.
+pub fn tick(cfg: &EngineCfg) {
+    ensure_poller();
+    let now = platform::now_ms();
+    let mut start: Option<(u64, Song)> = None;
+    with(|e| {
+        let fresh = std::mem::take(&mut e.media_fresh) | std::mem::take(&mut e.party_fresh);
+        if !fresh {
+            // Keep the clock running between polls; offline retries below still apply.
+        } else {
+            match e.effective_media() {
+                Err(err) => {
+                    if e.song.take().is_some() || !matches!(e.status, Status::NoSong(_)) {
+                        e.epoch += 1;
+                    }
+                    e.status = Status::NoSong(err);
+                    e.entry = None;
+                    e.clock.reset();
+                }
+                Ok(np) => {
+                    let song = song_of(&np);
+                    let changed = e.song.as_ref().is_none_or(|s| s.key != song.key || s.title != song.title);
+                    if changed {
+                        e.song = Some(song.clone());
+                        e.song_since = now;
+                        e.clock.reset();
+                        e.epoch += 1;
+                        e.entry = None;
+                        e.built_for = None;
+                        e.lookup_gen += 1;
+                        e.set_status(Status::Searching, now);
+                        start = Some((e.lookup_gen, song));
+                    } else if let Some(s) = &mut e.song {
+                        // Same song: the duration may arrive late.
+                        s.duration_ms = np.duration_ms;
+                    }
+                    let sample = Sample { position_ms: np.position_ms, sampled_at: np.sampled_at, playing: np.playing, rate: np.rate, duration_ms: np.duration_ms };
+                    if e.clock.update(&sample, now) == Update::Seek && !changed {
+                        e.epoch += 1;
+                    }
+                }
+            }
+        }
+        // Offline: retry after 30 s, at most 3 times.
+        if let Status::Offline { tries } = e.status
+            && tries < 3
+            && !e.in_flight
+            && now - e.offline_at > 30_000
+            && let Some(s) = e.song.clone()
+        {
+            e.lookup_gen += 1;
+            start = Some((e.lookup_gen, s));
+        }
+        // A plain-lyrics setting change rebuilds the track.
+        if e.entry.is_some() && e.built_for != Some(cfg.spread_plain) {
+            e.build(cfg.spread_plain, now);
+        }
+    });
+    if let Some((generation, song)) = start {
+        lookup(generation, song, cfg.clone(), true);
+    }
+}
+
+/// Artist and title only, for comparing a member's song with the party's.
+fn base_key(np: &NowPlaying) -> String {
+    let (title, artist) = names::split_browser_title(&np.title, &np.artist);
+    format!("{}|{}", names::key(&names::clean_artist(&artist)), names::key(&names::clean_title(&title)))
+}
+
+impl Engine {
+    /// The song to follow: a party member follows the host's song, through their own player when it plays the same
+    /// song (spec 04 "Members' timing"); everyone else follows their own player.
+    fn effective_media(&mut self) -> Result<NowPlaying, MediaError> {
+        self.own_synced = false;
+        let Some(p) = self.party.as_ref().filter(|p| !p.is_host) else { return self.media.clone() };
+        let Some((s, at)) = &p.feed else { return Err(MediaError::Nothing) };
+        if s.title.trim().is_empty() {
+            return Err(MediaError::Nothing);
+        }
+        let party_np = NowPlaying {
+            title: s.title.clone(),
+            artist: s.artist.clone(),
+            album: s.album.clone(),
+            duration_ms: s.duration_ms,
+            position_ms: s.position_ms,
+            sampled_at: *at,
+            playing: s.playing,
+            rate: s.rate as f64,
+            app: p.host.clone(),
+            palette: None,
+            art: None,
+        };
+        if let Ok(own) = &self.media
+            && party::same_song(&base_key(own), own.duration_ms, &base_key(&party_np), party_np.duration_ms)
+        {
+            self.own_synced = true;
+            return Ok(own.clone());
+        }
+        Ok(party_np)
+    }
+
+    fn set_status(&mut self, s: Status, now: i64) {
+        self.status = s;
+        self.status_since = now;
+    }
+
+    fn build(&mut self, spread: bool, now: i64) {
+        self.built_for = Some(spread);
+        let duration = self.song.as_ref().map_or(0, |s| s.duration_ms);
+        let status = match self.entry.clone() {
+            Some(Entry::Synced { text, source }) => {
+                let mut lines = lrc::parse(&text).lines;
+                lrc::add_gaps(&mut lines);
+                Status::Ready(Arc::new(Track { lines, source, estimated: false }))
+            }
+            Some(Entry::Plain { text, source }) => {
+                let plain = lrc::parse(&text).plain;
+                let lines = lrc::Lyrics::spread_plain(&plain, duration);
+                if spread && !lines.is_empty() {
+                    Status::Ready(Arc::new(Track { lines, source, estimated: true }))
+                } else {
+                    Status::PlainHidden
+                }
+            }
+            Some(Entry::Instrumental) => Status::Instrumental,
+            Some(Entry::OnlineOff) => Status::OnlineOff,
+            Some(Entry::None) | None => Status::NotFound,
+        };
+        self.set_status(status, now);
+    }
+}
+
+/// Look the song up on a worker thread. `use_cache` false skips the cache (Clear cache, Reload).
+/// Always on a worker thread: no file or network access on the game thread.
+fn lookup(generation: u64, song: Song, cfg: EngineCfg, use_cache: bool) {
+    with(|e| e.in_flight = true);
+    let _ = std::thread::Builder::new().name("sunnylyrics-lookup".into()).spawn(move || {
+        // Kopuz's own lyrics first when Kopuz plays the song (spec 08), then the player's files; neither is cached.
+        let local = find_kopuz(&song).or_else(|| if cfg.use_local { find_local(&cfg, &song) } else { None });
+        if local.is_none()
+            && use_cache
+            && let Some(hit) = with(|e| e.cache.get(&song.key))
+        {
+            finish(generation, Ok(hit), &cfg, &song.key, false);
+            return;
+        }
+        let result = match local {
+            Some(l) => Ok(l),
+            None if !cfg.fetch_online => Ok(Entry::OnlineOff),
+            None => fetch(&song),
+        };
+        let cacheable = matches!(&result, Ok(Entry::Synced { source: Source::Lrclib, .. } | Entry::Plain { source: Source::Lrclib, .. } | Entry::Instrumental | Entry::None));
+        finish(generation, result, &cfg, &song.key, cacheable);
+    });
+}
+
+fn finish(generation: u64, result: Result<Entry, String>, cfg: &EngineCfg, key: &str, cache: bool) {
+    let now = platform::now_ms();
+    with(|e| {
+        e.in_flight = false;
+        if e.lookup_gen != generation {
+            return;
+        }
+        match result {
+            Ok(entry) => {
+                if cache {
+                    e.cache.put(key.to_string(), entry.clone());
+                }
+                e.entry = Some(entry);
+                e.build(cfg.spread_plain, now);
+            }
+            Err(_) => {
+                let tries = if let Status::Offline { tries } = e.status { tries + 1 } else { 1 };
+                e.offline_at = now;
+                e.set_status(Status::Offline { tries }, now);
+            }
+        }
+    });
+}
+
+fn find_kopuz(song: &Song) -> Option<Entry> {
+    if !crate::logic::kopuz::is_kopuz_app(&song.app) {
+        return None;
+    }
+    let (text, synced) = crate::kopuz::lyrics_for(&song.title)?;
+    Some(if synced { Entry::Synced { text: text.into(), source: Source::Kopuz } } else { Entry::Plain { text: text.into(), source: Source::Kopuz } })
+}
+
+fn find_local(cfg: &EngineCfg, song: &Song) -> Option<Entry> {
+    let path = local::find(&cfg.lyrics_dir, &song.artist, &song.title)?;
+    let text = local::read(&path)?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let parsed = lrc::parse(&text);
+    let source = Source::Local(name);
+    if parsed.is_synced() {
+        Some(Entry::Synced { text: text.into(), source })
+    } else if !parsed.plain.is_empty() {
+        Some(Entry::Plain { text: text.into(), source })
+    } else {
+        None
+    }
+}
+
+/// How an LRCLIB request's answer is read.
+#[derive(Clone, Copy, PartialEq)]
+enum Ask {
+    Get,
+    Search,
+    /// Free text: only records naming our song count.
+    Query,
+}
+
+/// LRCLIB: exact `get` (original names, then cleaned), then `search` with the cleaned names, then free text
+/// ("artist title"), then the same two with accents folded ("Karataş" → "Karatas") when that differs. Many non-English
+/// records are filed under another spelling or script, or as "Artist - Title". Any transport or server error with
+/// nothing found is an error (offline).
+fn fetch(song: &Song) -> Result<Entry, String> {
+    let ua = lrclib::user_agent();
+    let (ct, ca) = (names::clean_title(&song.title), names::clean_artist(&song.artist));
+    let video = names::is_video_title(&song.title) || crate::logic::apps::is_browser(&song.app);
+    let mut urls = Vec::new();
+    if song.duration_ms > 0 {
+        urls.push((lrclib::get_url(&song.title, &song.artist, &song.album, song.duration_ms), Ask::Get));
+        if ct != song.title || ca != song.artist {
+            urls.push((lrclib::get_url(&ct, &ca, "", song.duration_ms), Ask::Get));
+        }
+    }
+    urls.push((lrclib::search_url(&ct, &ca), Ask::Search));
+    let q = format!("{ca} {ct}").trim().to_string();
+    urls.push((lrclib::query_url(&q), Ask::Query));
+    let (ft, fa) = (names::fold(&ct), names::fold(&ca));
+    if ft != ct || fa != ca {
+        urls.push((lrclib::search_url(&ft, &fa), Ask::Search));
+        urls.push((lrclib::query_url(format!("{fa} {ft}").trim()), Ask::Query));
+    }
+    let mut error = None;
+    let mut plain = None;
+    for (url, ask) in urls {
+        match platform::http_get(&url, &ua, Duration::from_secs(8)) {
+            Ok(r) if r.status == 200 => {
+                let found = match (ask, video) {
+                    (Ask::Get, _) => lrclib::parse_get(&r.body),
+                    (Ask::Query, _) => lrclib::pick_query(&r.body, song.duration_ms, &ct, &ca),
+                    (Ask::Search, false) => lrclib::pick_search(&r.body, song.duration_ms),
+                    // A music video runs longer than the song: take the closest one up to 2 min shorter.
+                    (Ask::Search, true) => match lrclib::pick_search(&r.body, song.duration_ms) {
+                        Found::None => lrclib::pick_search_video(&r.body, song.duration_ms),
+                        f => f,
+                    },
+                };
+                match found {
+                    Found::Synced(t) => return Ok(Entry::Synced { text: t.into(), source: Source::Lrclib }),
+                    Found::Instrumental => return Ok(Entry::Instrumental),
+                    Found::Plain(t) => {
+                        plain.get_or_insert(t);
+                    }
+                    Found::None => {}
+                }
+            }
+            Ok(r) if r.status == 404 => {}
+            Ok(r) => error = Some(format!("HTTP {}", r.status)),
+            Err(e) => error = Some(e),
+        }
+    }
+    if let Some(p) = plain {
+        return Ok(Entry::Plain { text: p.into(), source: Source::Lrclib });
+    }
+    match error {
+        Some(e) => Err(e),
+        None => Ok(Entry::None),
+    }
+}
+
+/// Panel: empty the cache and look the song up again.
+pub fn clear_cache(cfg: &EngineCfg) {
+    let again = with(|e| {
+        e.cache.clear();
+        e.relookup()
+    });
+    if let Some((g, s)) = again {
+        lookup(g, s, cfg.clone(), false);
+    }
+}
+
+/// Panel: re-read local files for the current song (a cached online result is used if no file matches).
+pub fn reload(cfg: &EngineCfg) {
+    let again = with(|e| e.relookup());
+    if let Some((g, s)) = again {
+        lookup(g, s, cfg.clone(), true);
+    }
+}
+
+impl Engine {
+    fn relookup(&mut self) -> Option<(u64, Song)> {
+        let s = self.song.clone()?;
+        self.lookup_gen += 1;
+        self.entry = None;
+        self.epoch += 1;
+        self.set_status(Status::Searching, platform::now_ms());
+        Some((self.lookup_gen, s))
+    }
+}
+
+/// Panel: nudge the current song by `delta` ms (0 resets).
+pub fn nudge(delta: i64) {
+    with(|e| {
+        if let Some(s) = &e.song {
+            let n = e.nudges.entry(s.key.clone()).or_insert(0);
+            *n = if delta == 0 { 0 } else { (*n + delta).clamp(-10_000, 10_000) };
+        }
+    });
+}
+
+/// Display latency allowance: lines and words are shown this much ahead of the raw position so they land on the beat
+/// once drawn (spec 01 "The clock").
+pub const RENDER_LEAD_MS: i64 = 80;
+
+/// The word timing offset (setting, spec 09 "Word timing"), on top of `lyric_time` for the word-by-word fill, wipe and
+/// reveal only; the line changes keep `lyric_time`.
+static WORD_OFFSET: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+pub fn set_word_offset(ms: i64) {
+    WORD_OFFSET.store(ms.clamp(-2000, 2000), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The one time every style draws with: playback position + the Sync offset setting + this song's nudge + the
+/// display allowance (spec 01). HUD, world, Scene and the per-word wipe and reveal all read `Snap::lyric_time`.
+pub fn lyric_time(position: i64, offset_ms: i64, nudge: i64) -> i64 {
+    position + offset_ms + nudge + RENDER_LEAD_MS
+}
+
+/// What the display needs this frame.
+#[derive(Clone, Debug)]
+pub struct Snap {
+    pub song: Option<Song>,
+    pub status: Status,
+    /// Wall ms the status has held.
+    pub status_age: i64,
+    pub song_age: i64,
+    /// Song position (no offsets).
+    pub position: i64,
+    /// Lyric time: position + offset + nudge.
+    pub lyric_time: i64,
+    /// Word time: lyric time + the word timing offset (karaoke fill, word wipe, letter reveal).
+    pub word_time: i64,
+    pub playing: bool,
+    pub epoch: u64,
+    pub nudge: i64,
+    pub cached: usize,
+    pub party: Option<PartyClient>,
+    pub parties: Vec<party::PartyInfo>,
+    pub invite: Option<String>,
+    /// A party member whose own player plays the party's song.
+    pub own_synced: bool,
+    /// Album-art colours of the song being shown (spec 06), if known.
+    pub palette: Option<[u32; 3]>,
+    /// Its cover (`platform::ART_SIZE` square, RGBA), if known.
+    pub art: Option<Arc<Vec<u8>>>,
+}
+
+pub fn snap(offset_ms: i64) -> Snap {
+    let now = platform::now_ms();
+    with(|e| {
+        let position = e.clock.position(now);
+        let nudge = e.song.as_ref().and_then(|s| e.nudges.get(&s.key)).copied().unwrap_or(0);
+        Snap {
+            song: e.song.clone(),
+            status: e.status.clone(),
+            status_age: now - e.status_since,
+            song_age: now - e.song_since,
+            position,
+            lyric_time: lyric_time(position, offset_ms, nudge),
+            word_time: lyric_time(position, offset_ms, nudge) + WORD_OFFSET.load(std::sync::atomic::Ordering::Relaxed),
+            playing: e.clock.playing(),
+            epoch: e.epoch,
+            nudge,
+            cached: e.cache.len(),
+            party: e.party.clone(),
+            parties: e.parties.clone(),
+            invite: e.invite.clone(),
+            own_synced: e.own_synced,
+            palette: match &e.party {
+                Some(p) if !p.is_host && !e.own_synced => None,
+                _ => e.media.as_ref().ok().and_then(|m| m.palette),
+            },
+            art: match &e.party {
+                Some(p) if !p.is_host && !e.own_synced => None,
+                _ => e.media.as_ref().ok().and_then(|m| m.art.clone()),
+            },
+        }
+    })
+}
+
+// ---- Listening party (spec 04) -----------------------------------------------------------------------------------
+
+/// The server says we're in a party (as host or member).
+pub fn party_joined(host: String, is_host: bool) {
+    with(|e| {
+        e.invite = None;
+        let (co_host, member_list) = e.party.as_ref().map_or((false, Vec::new()), |p| (p.co_host && !is_host, p.member_list.clone()));
+        e.party = Some(PartyClient { host, is_host, members: 1, co_host, member_list, feed: None });
+        e.party_fresh = true;
+    });
+}
+
+/// The host's song, as relayed.
+pub fn party_state(host: String, members: u16, song: SongState) {
+    let now = platform::now_ms();
+    with(|e| {
+        if let Some(p) = &mut e.party {
+            p.host = host;
+            p.members = members;
+            if !p.is_host {
+                p.feed = Some((song, now));
+                e.party_fresh = true;
+            }
+        }
+    });
+}
+
+/// We became (or stopped being) a co-host.
+pub fn party_role(co_host: bool) {
+    with(|e| {
+        if let Some(p) = &mut e.party {
+            p.co_host = co_host;
+        }
+    });
+}
+
+/// The party's members, for the host's and co-hosts' panel.
+pub fn party_members(list: Vec<party::Member>) {
+    with(|e| {
+        if let Some(p) = &mut e.party {
+            p.member_list = list;
+        }
+    });
+}
+
+/// The party ended, or we left it: back to our own player.
+pub fn party_ended() {
+    with(|e| {
+        e.party = None;
+        e.invite = None;
+        e.party_fresh = true;
+    });
+}
+
+pub fn party_invite(host: String) {
+    with(|e| {
+        if e.party.is_none() {
+            e.invite = Some(host);
+        }
+    });
+}
+
+/// The server's list of parties.
+pub fn party_list(list: Vec<party::PartyInfo>) {
+    with(|e| e.parties = list);
+}
+
+/// Leaving a server forgets the party.
+pub fn party_reset() {
+    with(|e| {
+        e.parties.clear();
+        e.party = None;
+        e.invite = None;
+        e.party_fresh = true;
+    });
+}
+
+pub fn is_host() -> bool {
+    with(|e| e.party.as_ref().is_some_and(|p| p.is_host))
+}
+
+/// What the host sends: its own player's song at this moment (an empty title when nothing plays).
+pub fn host_state() -> SongState {
+    let now = platform::now_ms();
+    with(|e| match &e.media {
+        Ok(np) => SongState {
+            title: np.title.clone(),
+            artist: np.artist.clone(),
+            album: np.album.clone(),
+            duration_ms: np.duration_ms,
+            position_ms: if e.song.is_some() { e.clock.position(now) } else { np.position_ms },
+            playing: np.playing,
+            rate: np.rate as f32,
+        },
+        Err(_) => SongState { rate: 1.0, ..SongState::default() },
+    })
+}
+
+/// For Spotify auto-play (spec 05): the party's song now, and the member's own player if it plays that song.
+pub fn party_for_spotify() -> (Option<crate::spotify::PartyNow>, Option<crate::spotify::OwnNow>) {
+    let now = platform::now_ms();
+    with(|e| {
+        let Some(p) = e.party.as_ref().filter(|p| !p.is_host) else { return (None, None) };
+        let Some((s, at)) = &p.feed else { return (None, None) };
+        if s.title.trim().is_empty() {
+            return (None, None);
+        }
+        let run = |pos: i64, at: i64, playing: bool, rate: f64| if playing { pos + ((now - at).max(0) as f64 * rate) as i64 } else { pos };
+        let party_np = NowPlaying { title: s.title.clone(), artist: s.artist.clone(), duration_ms: s.duration_ms, ..NowPlaying::default() };
+        let key = base_key(&party_np);
+        let party_now = crate::spotify::PartyNow {
+            key: key.clone(),
+            title: s.title.clone(),
+            artist: s.artist.clone(),
+            duration_ms: s.duration_ms,
+            position_ms: run(s.position_ms, *at, s.playing, s.rate as f64),
+            playing: s.playing,
+        };
+        let own = match &e.media {
+            Ok(m) if party::same_song(&base_key(m), m.duration_ms, &key, s.duration_ms) => {
+                Some(crate::spotify::OwnNow { position_ms: run(m.position_ms, m.sampled_at, m.playing, m.rate), playing: m.playing })
+            }
+            _ => None,
+        };
+        (Some(party_now), own)
+    })
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::*;
+    use crate::logic::karaoke;
+    use crate::logic::lrc::Line;
+    use crate::logic::style::{self, Style};
+
+    /// Every style's timing moves with the offset and the nudge: the line index, the karaoke fill (Classic, Vibrant,
+    /// Rainbow, Album colours, Scene's reveal) and the time-driven colours all take `lyric_time`.
+    #[test]
+    fn every_style_moves_with_the_offset() {
+        let track = Track {
+            lines: vec![Line { time_ms: 1000, text: "Hello world".into(), marks: vec![(0, 1000), (6, 1600)] }, Line { time_ms: 3000, text: "next".into(), marks: vec![] }],
+            source: Source::Lrclib,
+            estimated: false,
+        };
+        let pos = 1200;
+        let base = lyric_time(pos, 0, 0);
+        for (offset, nudge) in [(0, 100), (100, 0), (-100, 0), (0, -100), (250, -50)] {
+            let t = lyric_time(pos, offset, nudge);
+            assert_eq!(t - base, offset + nudge, "the shared clock moves with offset {offset} and nudge {nudge}");
+            let line = &track.lines[0];
+            let f0 = karaoke::fill(line, Some(3000), base);
+            let f1 = karaoke::fill(line, Some(3000), t);
+            assert_eq!((f1 > f0), (offset + nudge > 0), "the wipe moves with offset {offset} and nudge {nudge}");
+            for st in [Style::Classic, Style::Vibrant, Style::Rainbow, Style::Album, Style::Scene] {
+                let reveal = |t: i64| (t - line.time_ms) as f32 / style::reveal_ms(11, 2000);
+                assert!((reveal(t) - reveal(base)).abs() > 0.0, "{st:?} reveal moves");
+            }
+        }
+        // A positive offset shows the next line earlier.
+        assert_eq!(track.line_at(lyric_time(2950 - RENDER_LEAD_MS, 0, 0)), Some(0));
+        assert_eq!(track.line_at(lyric_time(2950 - RENDER_LEAD_MS, 100, 0)), Some(1));
+    }
+}

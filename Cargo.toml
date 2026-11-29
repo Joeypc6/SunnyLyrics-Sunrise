@@ -1,0 +1,27 @@
+[package]
+name = "mod-sunnylyrics"
+version = "0.1.0"
+edition = "2024"
+license-file = "LICENSE.txt"
+
+[dependencies]
+# The pinned SDK's API crate (`cargo sunrise-mod` fetches it into .sunrise/sdk/).
+sunrise-mod-api = { path = ".sunrise/sdk/api/crates/sunrise-mod-api" }
+serde_json = "1"
+sha2 = "0.10"
+getrandom = "0.2"
+
+# Windows: the system media session (SMTC) and HTTP through WinRT, so no TLS stack of our own.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Graphics_Imaging",
+    "Media_Control",
+    "Web_Http",
+    "Web_Http_Filters",
+    "Web_Http_Headers",
+    "Storage_Streams",
+    "Win32_System_Com",
+] }
+windows-future = "0.3"
+
