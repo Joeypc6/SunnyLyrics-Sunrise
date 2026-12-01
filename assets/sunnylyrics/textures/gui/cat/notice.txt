@@ -4,6 +4,10 @@ Copyright Joeypc6. PolyForm Shield 1.0.0 with the Sunrise Additional Terms 1.0 (
 Cat art by xmilon (Sunrise team), from Sunrise (The Sunrise contributors), used with permission.
   assets/sunnylyrics/textures/gui/cat/*.png are rendered from the Sunrise launcher's cat (src/cat.rs, ported from
   sunrise-org/sunny frontend/site/art/cat.ts).
+  The animations are rendered from the same launcher cat (its poses, actions and walk). The twelve extra coats
+  (Ragdoll, black cat, tuxedo, calico, ginger, British Shorthair, odd-eyed white, Maine Coon, Sphynx, Snowshoe,
+  Persian, Norwegian Forest) and the long-hair fluff are Sunny Lyrics' additions to the Sunrise cat art: the same
+  cat with our colours, markings and fur.
   Required Notice: Copyright The Sunrise contributors (https://github.com/sunrise-org/sunrise-launcher)
   Licence: PolyForm Shield 1.0.0 (https://polyformproject.org/licenses/shield/1.0.0)
 

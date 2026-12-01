@@ -128,6 +128,10 @@ impl Hooks for Mod {
         if event.button == 0 && game::panel::is_ours(event.screen) && game::panel::picker_mouse(event.screen) {
             return Flow::Cancel;
         }
+        // A click on a panel cat says hello.
+        if event.button == 0 && game::panel::is_ours(event.screen) && game::cats::click(event.screen.mouse) {
+            return Flow::Cancel;
+        }
         Flow::Continue
     }
 

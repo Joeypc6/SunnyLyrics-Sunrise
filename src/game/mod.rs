@@ -1,7 +1,6 @@
 //! The Sunrise side: settings, keys, the HUD, the world labels and the panel.
 
 pub mod art;
-mod cat_pixels;
 pub mod cats;
 pub mod hud;
 pub mod panel;

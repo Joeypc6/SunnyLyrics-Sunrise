@@ -8,7 +8,7 @@ the lookups, parties) is the same code.
 
     python tools/make_dev_release.py DEST
 
-DEST is replaced except for its .git folder. The Dev SDK comes from .sunrise-old/ (pinned ba1f24e).
+DEST is replaced except for its .git, .github and docs folders. The Dev SDK comes from .sunrise-old/ (pinned ba1f24e).
 """
 import pathlib
 import re
@@ -37,7 +37,8 @@ def main():
     dest = pathlib.Path(sys.argv[1]).resolve()
     dest.mkdir(parents=True, exist_ok=True)
     for p in dest.iterdir():
-        if p.name != ".git":
+        # Kept: the repo itself, the release workflow, and the home page and README images (edited in the repo).
+        if p.name not in (".git", ".github", "docs"):
             shutil.rmtree(p) if p.is_dir() else p.unlink()
     for p in HERE.iterdir():
         if p.name in SKIP:
@@ -51,6 +52,8 @@ def main():
     page = HERE.parent / "release-page"
     if page.is_dir():
         for p in page.iterdir():
+            if p.name == "docs":
+                continue
             (shutil.copytree(p, dest / p.name) if p.is_dir() else shutil.copy2(p, dest / p.name))
 
     src = dest / "src"

@@ -82,6 +82,10 @@ pub struct Cfg {
     pub party_player: PartyPlayer,
     pub style: crate::logic::style::Style,
     pub sparkles: bool,
+    /// The panel cats move (blink, stretch, walk).
+    pub cat_animations: bool,
+    /// 0: a random pair each time the panel opens; 1: the launcher's tabby and Siamese.
+    pub cat_choice: u32,
     /// World text size (spec 07): by distance now, by scale once name tags scale (sunrise#6143).
     pub text_size: f64,
     /// 0 off, 1 soft, 2 strong.
@@ -161,6 +165,8 @@ pub const DEFS: &[Def] = &[
     Def { key: "text_size", label: ("sunnylyrics.setting.text_size", "Text size"), kind: Range(0.5, 2.0, 0.05, 1.0, "×"), page: World, tip: Some(("sunnylyrics.setting.text_size.tooltip", "Bigger brings lyrics nearer for now; once Sunrise can scale world text they keep their place and grow.")) },
     Def { key: "glow", label: ("sunnylyrics.setting.glow", "Glow"), kind: Choice(&[("sunnylyrics.option.glow_off", "Off"), ("sunnylyrics.option.glow_soft", "Soft"), ("sunnylyrics.option.glow_strong", "Strong")], 1), page: World, tip: None },
     Def { key: "sparkles", label: ("sunnylyrics.setting.sparkles", "Sparkles"), kind: Toggle(true), page: World, tip: None },
+    Def { key: "cat_animations", label: ("sunnylyrics.setting.cat_animations", "Cat animations"), kind: Toggle(true), page: Display, tip: Some(("sunnylyrics.setting.cat_animations.tooltip", "The two cats on the lyrics panel blink, stretch, doze and now and then walk to a new spot. Click one to say hello.")) },
+    Def { key: "cat_choice", label: ("sunnylyrics.setting.cat_choice", "Cats"), kind: Choice(&[("sunnylyrics.option.cats_random", "Random cats"), ("sunnylyrics.option.cats_fixed", "Tabby and Siamese")], 0), page: Display, tip: Some(("sunnylyrics.setting.cat_choice.tooltip", "Random cats: a new pair of cats each time you open the panel, from fourteen coats. Tabby and Siamese: always the Sunrise launcher's two.")) },
     Def { key: "world_backdrop", label: ("sunnylyrics.setting.world_backdrop", "Backdrop (Classic)"), kind: Toggle(false), page: World, tip: None },
     Def { key: "see_through", label: ("sunnylyrics.setting.see_through", "See through walls"), kind: Toggle(false), page: World, tip: None },
     Def { key: "offset", label: ("sunnylyrics.setting.offset", "Line timing"), kind: Range(-5000.0, 5000.0, 10.0, 0.0, " ms"), page: Sync, tip: Some(("sunnylyrics.setting.offset.tooltip", "Positive values show each line earlier. Applies to every song.")) },
@@ -248,6 +254,7 @@ pub fn cached(h: &dyn ClientHost) -> std::sync::Arc<Cfg> {
 /// Read the settings now and keep them for [`cached`] (once a client tick).
 pub fn refresh(h: &dyn ClientHost) -> std::sync::Arc<Cfg> {
     let c = std::sync::Arc::new(read(h));
+    super::cats::set_options(c.cat_animations, c.cat_choice == 0);
     *CACHED.lock().unwrap_or_else(|e| e.into_inner()) = Some(c.clone());
     c
 }
@@ -310,6 +317,8 @@ pub fn read(h: &dyn ClientHost) -> Cfg {
         },
         style: crate::logic::style::Style::from_index(c(h, "style")),
         sparkles: b(h, "sparkles"),
+        cat_animations: b(h, "cat_animations"),
+        cat_choice: c(h, "cat_choice").min(1),
         text_size: f(h, "text_size"),
         glow: c(h, "glow").min(2),
         scene_colours: c(h, "scene_colours").min(2),
