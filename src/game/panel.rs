@@ -289,7 +289,7 @@ fn init_main(screen: &ScreenView<'_>, widgets: &mut dyn ScreenWidgets) {
     widgets.add_button(button(f[1], tr("sunnylyrics.panel.settings_button", "Settings…"), |h| show_page(h, SETTINGS)));
     widgets.add_button(Button::new(f[2], Text::literal(toggle_label()), |s: &mut ButtonState, _h: &mut dyn ClientHost| {
         super::set_visible(!super::visible());
-        s.label = Text::literal(toggle_label());
+        s.message = Text::literal(toggle_label());
     }));
     widgets.add_button(button(f[3], tr("gui.done", "Done"), |h| h.mod_screen_close(MOD_ID)));
 }
@@ -494,7 +494,7 @@ fn init_parties(host: &dyn ClientHost, screen: &ScreenView<'_>, widgets: &mut dy
                 if let Some(d) = settings::def("party_player") {
                     settings::cycle(h, d);
                 }
-                s.label = Text::literal(player_label(settings::read(&*h).party_player));
+                s.message = Text::literal(player_label(settings::read(&*h).party_player));
                 remount(h);
             }));
             widgets.add_button(player_action(r[1], cfg.party_player));
@@ -506,7 +506,7 @@ fn init_parties(host: &dyn ClientHost, screen: &ScreenView<'_>, widgets: &mut dy
                 if let Some(d) = settings::def("party_player") {
                     settings::cycle(h, d);
                 }
-                s.label = Text::literal(player_label(settings::read(&*h).party_player));
+                s.message = Text::literal(player_label(settings::read(&*h).party_player));
                 remount(h);
             }));
             widgets.add_button(player_action(r[1], cfg.party_player));
@@ -698,7 +698,7 @@ fn init_settings(host: &dyn ClientHost, screen: &ScreenView<'_>, widgets: &mut d
             _ => {
                 widgets.add_button(Button::new([cx, y, CTRL_W, BTN_H], Text::literal(settings::value_text(host, d)), move |s: &mut ButtonState, h: &mut dyn ClientHost| {
                     settings::cycle(h, d);
-                    s.label = Text::literal(settings::value_text(&*h, d));
+                    s.message = Text::literal(settings::value_text(&*h, d));
                 }));
             }
         }
