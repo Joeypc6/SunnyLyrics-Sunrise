@@ -8,6 +8,8 @@ The 0.1.1 candidate passes the HUD's existing lyric string into the layout cache
 
 Candidate commit `004d97aecbfc413cfeb25720533df6a390f0aa09` passed `cargo sunrise-mod check --release v0.1.1` and `cargo sunrise-mod build` on the Linux VM. The SDK's package fit check reported `814d486 made for`. The copied `sunnylyrics-0.1.1.smod` matches the VM's SHA-256, `d09322b25b7e4ac119350f63c8f58ece4c2b4b46e9e375cab10bf27b8f508ca2`.
 
+Archive QA verified the integrity of all 79 entries and the presence of the cat frames and guide page. The archive contains no lyric fixture, test audio or cat generator. The separate page archive contains the four existing screenshots. The local English fixture uses a matching .lrc file and 120 seconds of verified digital silence.
+
 ## Performance verification
 
 | Measurement | Budget | Dev 814d486 result |
@@ -16,7 +18,7 @@ Candidate commit `004d97aecbfc413cfeb25720533df6a390f0aa09` passed `cargo sunris
 | Added integrated server tick time, idle and normal play | 0.1 ms per tick | Pending paired capture |
 | Mod-attributable hitch during normal play | 1 ms | Pending paired capture |
 
-Windows test host: Intel Core i9-10850K, NVIDIA GeForce RTX 5070 Ti. The baseline launched the checksum-verified public Windows Dev 814d486 build in an isolated, muted profile and exited normally before timing. There are no performance samples from that run. The previous reservation was suspended during the hold. The exact candidate and comparison package both retain their recorded checksums and are ready for a fresh exclusive slot from the coordinator.
+Windows test host: Intel Core i9-10850K, NVIDIA GeForce RTX 5070 Ti. The baseline launched the checksum-verified public Windows Dev 814d486 build in an isolated, muted profile and exited normally before timing. There are no performance samples from that run. The slot starts after Iron Chests confirms its Windows games and builds have closed and the native-build lock is clear. Sunny Lyrics will confirm closure to the coordinator and Minecraft-Backpack-Mod after its run.
 
 The default SSH connection to the Linux VM was refused during banner exchange. Explicit IPv4 (`ssh -4 -o BatchMode=yes -o ConnectTimeout=5 vm`) connected to `citest` and confirmed the staged commit and package checksum above.
 
