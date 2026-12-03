@@ -405,9 +405,13 @@ impl<K: std::hash::Hash + Eq, V> Memo<K, V> {
         Self { map: std::sync::Mutex::new(None), cap }
     }
 
-    /// The value for `key`, computing it with `make` (outside the lock) on a miss.
-    pub fn get(&self, key: K, make: impl FnOnce() -> V) -> std::sync::Arc<V> {
-        if let Some(v) = self.map.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&key)) {
+    /// The value for `key`, owning the key and computing the value only on a miss.
+    pub fn get<Q>(&self, key: &Q, make: impl FnOnce() -> V) -> std::sync::Arc<V>
+    where
+        K: std::borrow::Borrow<Q>,
+        Q: std::hash::Hash + Eq + ToOwned<Owned = K> + ?Sized,
+    {
+        if let Some(v) = self.map.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(key)) {
             return v.clone();
         }
         let v = std::sync::Arc::new(make());
@@ -416,7 +420,7 @@ impl<K: std::hash::Hash + Eq, V> Memo<K, V> {
         if m.len() >= self.cap {
             m.clear();
         }
-        m.insert(key, v.clone());
+        m.insert(key.to_owned(), v.clone());
         v
     }
 }
@@ -567,8 +571,8 @@ mod tests {
         // The memo computes once.
         static M: Memo<u32, u32> = Memo::new(2);
         let mut n = 0;
-        assert_eq!(*M.get(1, || { n += 1; 7 }), 7);
-        assert_eq!(*M.get(1, || { n += 1; 8 }), 7);
+        assert_eq!(*M.get(&1, || { n += 1; 7 }), 7);
+        assert_eq!(*M.get(&1, || { n += 1; 8 }), 7);
         assert_eq!(n, 1);
     }
 
@@ -586,6 +590,15 @@ mod tests {
         let t = indic_layout("ที่");
         assert_eq!((t.len(), t[0].marks.chars().count()), (1, 2));
         assert!(shaped("ที่").is_some() && shaped("Hello").is_none() && shaped("تملي").is_some());
+    }
+
+    #[test]
+    fn layout_memo_accepts_a_borrowed_line() {
+        let memo = Memo::<String, u32>::new(2);
+        let line = String::from("Over the morning hills");
+        let first = memo.get(line.as_str(), || 7);
+        let second = memo.get("Over the morning hills", || panic!("cached lines must reuse their layout"));
+        assert!(std::sync::Arc::ptr_eq(&first, &second));
     }
 
     #[test]

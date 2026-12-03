@@ -261,7 +261,7 @@ static PIECES: crate::logic::arabic::Memo<(String, usize), Pieces> = crate::logi
 /// right-to-left text). Memoized per row and reveal step.
 #[cfg(any())]
 fn row_pieces(d: &dyn WorldDrawContext, row: &str, show: usize) -> std::sync::Arc<Pieces> {
-    PIECES.get((row.to_string(), show), || {
+    PIECES.get(&(row.to_string(), show), || {
         let show = style::clusters(row).iter().map(|c| c.1).find(|&e| e >= show).unwrap_or(show);
         let measure = |s: &str| d.text_width(&Text::literal(s.to_string()));
         // The revealed part as one string, at the left edge (the right one for right-to-left text) of a row `full` wide.
