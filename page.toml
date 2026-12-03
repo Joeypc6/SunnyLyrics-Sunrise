@@ -35,3 +35,7 @@ caption = "Turkish lyrics in a karaoke style."
 [[screenshots]]
 path = "page/4-panel.jpg"
 caption = "The Lyrics panel: now playing, controls, sync and the source."
+
+[[screenshots]]
+path = "page/5-hud-settings-preview.png"
+caption = "HUD layout, line count and position settings with two cat coats from an unreleased development preview."

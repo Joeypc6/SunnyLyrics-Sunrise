@@ -2,11 +2,17 @@
 
 # Sunny Lyrics
 
-![Arabic lyrics on the HUD with the karaoke fill, and the same line floating in the world](docs/images/hud-and-world.jpg)
+![Arabic lyrics on the HUD with the karaoke fill and the same line floating in the world](docs/site/1-arabic.jpg)
 
-| Lyrics in any language | The Lyrics panel and its cats | Settings |
-| --- | --- | --- |
-| ![Japanese lyrics on the HUD and in the world](docs/images/japanese.jpg) | ![The Lyrics panel: now playing, controls and sync](docs/images/panel.jpg) | ![The settings page](docs/images/settings.jpg) |
+| Japanese lyrics | Turkish lyrics |
+| --- | --- |
+| ![Japanese lyrics on the HUD and floating in the world](docs/site/2-japanese.jpg) | ![Turkish lyrics displayed in a karaoke style](docs/site/3-turkish.jpg) |
+
+| Lyrics panel | HUD settings with preview cat coats |
+| --- | --- |
+| ![Now Playing panel with playback controls and lyric timing settings](docs/site/4-panel.jpg) | ![HUD settings with a cream cat and a black cat resting on the title bar in an unreleased development build](docs/site/5-hud-settings-preview.png) |
+
+The HUD settings screenshot shows an unreleased development preview of the new cat coats.
 
 A Sunrise (Minecraft Java 26.3 in Rust) client mod: the synced lyrics of the song you're listening to, line by line,
 on your HUD and floating in the world around you.
