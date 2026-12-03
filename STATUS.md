@@ -4,7 +4,7 @@ The SDK migration is in `95840d6ec0c523437b82661613e9e14a906e6086` on `sdk-814d4
 
 The published SDK tool built the native benchmark package from that commit on the VM and passed `cargo sunrise-mod check --release v0.1.0` in a Git checkout of the same commit. The copied `sunnylyrics.smod` matches the VM's SHA-256, `0e3ce4afce5a8f1002fae7a0e076a5cecf5a51dd424f8f860eb3a1baaf85a53c`. This package is the rebased comparison build.
 
-The 0.1.1 candidate passes the HUD's existing lyric string into the layout cache by reference. A cache hit no longer allocates a copy of the lyric. Layout, karaoke and cat input use their existing draw and input paths. On the VM, `cargo check --locked --all-targets`, all 72 unit tests and the asset pre-check passed for 0.1.1. Game timing is pending.
+The 0.1.1 candidate passes the HUD's existing lyric string into the layout cache by reference. A cache hit no longer allocates a copy of the lyric. Layout, karaoke and cat input use their existing draw and input paths. On the VM, `cargo check --locked --all-targets`, all 72 unit tests and the asset pre-check passed for 0.1.1.
 
 Candidate commit `004d97aecbfc413cfeb25720533df6a390f0aa09` passed `cargo sunrise-mod check --release v0.1.1` and `cargo sunrise-mod build` on the Linux VM. The SDK's package fit check reported `814d486 made for`. The copied `sunnylyrics-0.1.1.smod` matches the VM's SHA-256, `d09322b25b7e4ac119350f63c8f58ece4c2b4b46e9e375cab10bf27b8f508ca2`.
 
@@ -12,19 +12,26 @@ Archive QA verified the integrity of all 79 entries and the presence of the cat 
 
 ## Performance verification
 
-| Measurement | Budget | Dev 814d486 result |
-| --- | ---: | --- |
-| Added client frame time, idle and normal play | 0.1 ms per frame | Pending paired capture |
-| Added integrated server tick time, idle and normal play | 0.1 ms per tick | Pending paired capture |
-| Mod-attributable hitch during normal play | 1 ms | Pending paired capture |
+| Workload | Client tick + render, control → mod | Server mean MSPT, control → mod |
+| --- | ---: | ---: |
+| Player idle | 0.595 → 0.798 ms (+0.204) | 2.836 → 2.874 ms (+0.038) |
+| Walking and turning | 0.541 → 0.686 ms (+0.146) | 2.452 → 2.593 ms (+0.141) |
 
-Windows test host: Intel Core i9-10850K, NVIDIA GeForce RTX 5070 Ti. The baseline launched the checksum-verified public Windows Dev 814d486 build in an isolated, muted profile and exited normally before timing. There are no performance samples from that run. The slot starts after Iron Chests confirms its Windows games and builds have closed and the native-build lock is clear. Sunny Lyrics will confirm closure to the coordinator and Minecraft-Backpack-Mod after its run.
+Both client deltas and the walking server delta exceeded the 0.1 ms budget in this pair. The maximum total frame time was 8.970 → 10.535 ms idle and 9.299 → 9.214 ms walking. The Windows profiler reported no stack sampler. The idle maximum difference of 1.566 ms cannot be attributed to the mod, so the 1 ms hitch budget remains unverified.
+
+Windows 11, Intel Core i9-10850K, 32 GiB RAM, NVIDIA GeForce RTX 5070 Ti, Vulkan. Launcher 1.3.11 produced native build `native-814d486-4f7d6af2f70e`. All 79 installed package files matched the staged archive. The control was copied from the native runtime with the Sunny Lyrics archive, DLL and native manifest excluded. The client executable and three engine DLLs matched by SHA-256.
+
+Both offscreen games used a 120 FPS cap, render and simulation distance 8, the same seed-814486 world and stone walking route, fixed daylight and weather, disabled new mob spawning, and full mute. The launcher requested 1280×720. The later visual QA reported a 2240×1260 framebuffer. Each measurement used `sunrise-ctl bench 8` with a client/server profile. Frame counts were 960–961. The walking route covered about 25.5 blocks with a 44° turn. Server MSPT is the mean of the one-second health samples, 8–9 values per capture.
+
+The candidate's hook log reported GUI plus world draw at 0.052–0.059 ms per frame and client tick at 0.029–0.040 ms per tick, averaged over 1,000 frames. It recorded lyric draws during the paired test, so the idle row describes an idle player. Sunny Lyrics registers no ticking server devices. This single pair did not isolate process-level overhead, media availability, or run-to-run variance. A separate active English Scene check recorded 0.788 ms mean client tick plus render without a matching fixture-on control, so it is a workload sample only.
 
 The default SSH connection to the Linux VM was refused during banner exchange. Explicit IPv4 (`ssh -4 -o BatchMode=yes -o ConnectTimeout=5 vm`) connected to `citest` and confirmed the staged commit and package checksum above.
 
-Use 1280×720, render and simulation distance 8, and copies of the same seed-814486 world. Keep the built-in mods, options, viewpoint and route identical between baseline and candidate. After warm-up, alternate baseline and candidate and collect `sunrise-ctl bench 8` and client/server profiles for idle and a repeatable walk and turn. Capture the candidate with no media session, with English lyrics on the default HUD, and with Scene/world lyrics. Record the run-to-run spread, client tick plus render, server MSPT, and any attributable frames or ticks over 1 ms. Sunny Lyrics registers no ticking server devices. Exercise party traffic separately from the idle server capture.
+## In-game verification
 
-Use a locally authored English .lrc fixture and silent media for the in-game checks. Capture the HUD and world display separately from timing. For the panel shot, show English lyrics, click a resting cat, and capture its look or slow blink while the reaction is visible. Verify pause, seek, album art, the panel's settings and cat interactions, the W guide with its optional GuideME dependency, and save/reload. Keep the English and cat interaction screenshots alongside the multilingual examples in the exact candidate's release and page assets. Coordinate the gallery update with the Pages maintainer.
+The candidate opened the Lyrics panel on its bound key, detected the silent Windows media fixture, matched its local English .lrc, rendered karaoke on the HUD and lyrics in Scene, and applied display settings through the UI. The fixture session supplied pause and seek, with the changed line and paused HUD visible in game. The right panel cat turned its head after a click. The world saved and the game quit normally. Album cover upload, a fresh save/reload, and party traffic still need verification.
+
+Raw captures and reports are in `Z:\AE2Converter-build\tmp\sunnylyrics-814d486-perf`: `control-c`, `candidate-b`, and `candidate-shots`. The screenshot set uses `english-local-hud-5.png`, `scene-local-6.png`, and `cat-reaction-local-3.png` in `candidate-shots`, captured outside timing. The cat's prior pose is recorded in `cat-baseline-local.png`. The Windows slot was handed back to Iron Chests after the game, native-build lock and muted fixture processes closed.
 
 The coordinator verified a Launcher 1.3.11 dependency-stamp rejection when other mods were loaded with the current GuideME package. Run Sunny Lyrics by itself for the performance comparison and visual checks. The combined W-guide check needs a working GuideME install on this Dev build.
 
