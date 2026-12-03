@@ -1,6 +1,6 @@
 id = "sunnylyrics"
 name = "Sunny Lyrics"
-version = "0.1.0"
+version = "0.1.1-alpha.1"
 description = "Shows the synced lyrics of the song you're listening to, line by line, on your HUD and floating in the world around you. Finds the song through your system's media controls (Spotify, browsers, players) and its lyrics on LRCLIB or in your own .lrc files. Ships no lyrics."
 authors = ["Joeypc6"]
 license = "LicenseRef-PolyForm-Shield-1.0.0-Sunrise"
@@ -14,6 +14,6 @@ guideme = { version = "^0.1", optional = true }
 
 [native]
 game = "26.3"
-# Pinned to Sunrise Dev 2026-11-26 (ba1f24e), the shared test game.
-sunrise = "ba1f24e4ad41246b558230aa665539dc768b1287"
+# Pinned to Sunrise Dev 2026-12-02 (814d486).
+sunrise = "814d486a73389a36d02a4e5b1e04e43edd13a439"
 mixins = "e59da9094f0c2fdda6c627fe9eff22dec6a906f0"

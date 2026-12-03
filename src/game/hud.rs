@@ -44,7 +44,7 @@ static LAID: crate::logic::arabic::Memo<String, Laid> = crate::logic::arabic::Me
 
 fn laid(d: &dyn DrawContext, text: &str) -> std::sync::Arc<Laid> {
     use crate::logic::arabic as a;
-    LAID.get(text.to_string(), || match a::laid_out(text, usize::MAX, |s| d.text_width(s)) {
+    LAID.get(text, || match a::laid_out(text, usize::MAX, |s| d.text_width(s)) {
         Some((w, pieces)) => {
             let one = a::kerned_logical(text, usize::MAX).or_else(|| a::kerned(&pieces, |s| d.text_width(s))).map(|k| {
                 let mut st = mod_api::text::TextStyle::default();
@@ -87,7 +87,7 @@ static WRAPPED: crate::logic::arabic::Memo<(String, u32, u32), Vec<String>> = cr
 /// Word-wrap `text` at `max` px (unscaled width × `scale`) into at most 2 rows, cutting the rest with "…". Memoized
 /// per text, scale and width.
 pub fn wrap(d: &dyn DrawContext, text: &str, scale: f32, max: f32) -> std::sync::Arc<Vec<String>> {
-    WRAPPED.get((text.to_string(), scale.to_bits(), max.to_bits()), || wrap_now(d, text, scale, max))
+    WRAPPED.get(&(text.to_string(), scale.to_bits(), max.to_bits()), || wrap_now(d, text, scale, max))
 }
 
 fn wrap_now(d: &dyn DrawContext, text: &str, scale: f32, max: f32) -> Vec<String> {

@@ -124,7 +124,7 @@ impl Hooks for Mod {
         }
     }
 
-    fn screen_mouse_button_pressed_pre(&self, _host: &dyn ClientHost, event: &mut ScreenMouseButtonPressedPreEvent<'_>) -> Flow {
+    fn screen_mouse_button_pressed_pre(&self, _host: &mut dyn ClientHost, event: &mut ScreenMouseButtonPressedPreEvent<'_>) -> Flow {
         if event.button == 0 && game::panel::is_ours(event.screen) && game::panel::picker_mouse(event.screen) {
             return Flow::Cancel;
         }
@@ -135,7 +135,7 @@ impl Hooks for Mod {
         Flow::Continue
     }
 
-    fn screen_mouse_dragged_pre(&self, _host: &dyn ClientHost, event: &mut ScreenMouseDraggedPreEvent<'_>) -> Flow {
+    fn screen_mouse_dragged_pre(&self, _host: &mut dyn ClientHost, event: &mut ScreenMouseDraggedPreEvent<'_>) -> Flow {
         if event.button == 0 && game::panel::is_ours(event.screen) && game::panel::picker_mouse(event.screen) {
             return Flow::Cancel;
         }

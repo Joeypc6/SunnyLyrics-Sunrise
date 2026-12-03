@@ -31,10 +31,10 @@ pub fn tick(host: &mut dyn ClientHost, snap: &Snap) {
         return;
     }
     let Some(id) = id() else { return };
-    let r = if s.created { host.update_dynamic_texture(&id, ART_SIZE, ART_SIZE, art) } else { host.create_dynamic_texture(&id, ART_SIZE, ART_SIZE, art) };
+    let r = if s.created { host.update_dynamic_texture(&id, ART_SIZE, ART_SIZE, art) } else { host.create_dynamic_texture(&id, ART_SIZE, ART_SIZE, 1, art) };
     let r = match r {
         // Lost with the graphics device, or created before a reload: make it again.
-        Err(DynamicTextureError::Unknown) => host.create_dynamic_texture(&id, ART_SIZE, ART_SIZE, art),
+        Err(DynamicTextureError::Unknown) => host.create_dynamic_texture(&id, ART_SIZE, ART_SIZE, 1, art),
         Err(DynamicTextureError::NameTaken) => host.update_dynamic_texture(&id, ART_SIZE, ART_SIZE, art),
         r => r,
     };

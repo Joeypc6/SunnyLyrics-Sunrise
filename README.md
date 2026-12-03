@@ -2,6 +2,8 @@
 
 # Sunny Lyrics
 
+**0.1.1 alpha.1** targets Sunrise Dev `814d486`. The [published v0.1.0 download](https://github.com/Joeypc6/SunnyLyrics-Sunrise/releases/tag/v0.1.0) targets Dev `ba1f24e`.
+
 ![Arabic lyrics on the HUD with the karaoke fill and the same line floating in the world](docs/site/1-arabic.jpg)
 
 | Japanese lyrics | Turkish lyrics |
@@ -26,6 +28,12 @@ on your HUD and floating in the world around you.
 - Looks the lyrics up on [LRCLIB](https://lrclib.net) at runtime, or uses your own `.lrc` files in
   `config/sunnylyrics/lyrics/`. **It ships no lyrics** and keeps found ones in memory only.
 - Settings in Options > Mods; keys ' (show/hide) and ; (Lyrics panel); a W guide page.
+
+## Alpha verification
+
+One matched Windows run at 120 FPS added 0.204 ms to client tick plus render while idle and 0.146 ms while walking and turning. Integrated server mean tick time increased by 0.038 ms idle and 0.141 ms walking. Both client results and the walking server result exceeded the 0.1 ms budget. The run did not establish which hitches came from Sunny Lyrics.
+
+The English HUD, Scene lyrics, and panel cat interaction were verified in game. Album cover upload and the combined W-guide check with GuideME are still unverified. Launcher 1.3.11 rejected the current GuideME package in combined builds. Spotify party playback, Kopuz, and Linux gameplay also remain unverified.
 
 Clean-room design by Joeypc6's team (`../spec`).
 
