@@ -16,7 +16,9 @@ Candidate commit `004d97aecbfc413cfeb25720533df6a390f0aa09` passed `cargo sunris
 | Added integrated server tick time, idle and normal play | 0.1 ms per tick | Pending paired capture |
 | Mod-attributable hitch during normal play | 1 ms | Pending paired capture |
 
-Windows test host: Intel Core i9-10850K, NVIDIA GeForce RTX 5070 Ti. The baseline launched the checksum-verified public Windows Dev 814d486 build in an isolated, muted profile and exited normally before timing. There are no performance samples from that run. The coordinator reserved the next Sunny Lyrics run after Iron Chests closes its game and the machine is clear.
+Windows test host: Intel Core i9-10850K, NVIDIA GeForce RTX 5070 Ti. The baseline launched the checksum-verified public Windows Dev 814d486 build in an isolated, muted profile and exited normally before timing. There are no performance samples from that run. The previous reservation was suspended during the hold. The exact candidate and comparison package both retain their recorded checksums and are ready for a fresh exclusive slot from the coordinator.
+
+On resumption, two SSH probes to the Linux VM were refused during banner exchange. The previously verified local package is available for Windows gameplay and benchmarking once the coordinator clears the slot. Fresh Linux work depends on restoring SSH access.
 
 Use 1280×720, render and simulation distance 8, and copies of the same seed-814486 world. Keep the built-in mods, options, viewpoint and route identical between baseline and candidate. After warm-up, alternate baseline and candidate and collect `sunrise-ctl bench 8` and client/server profiles for idle and a repeatable walk and turn. Capture the candidate with no media session, with English lyrics on the default HUD, and with Scene/world lyrics. Record the run-to-run spread, client tick plus render, server MSPT, and any attributable frames or ticks over 1 ms. Sunny Lyrics registers no ticking server devices. Exercise party traffic separately from the idle server capture.
 
