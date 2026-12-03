@@ -6,6 +6,8 @@ The published SDK tool built the native benchmark package from that commit on th
 
 The 0.1.1 candidate passes the HUD's existing lyric string into the layout cache by reference. A cache hit no longer allocates a copy of the lyric. Layout, karaoke and cat input use their existing draw and input paths. On the VM, `cargo check --locked --all-targets`, all 72 unit tests and the asset pre-check passed for 0.1.1. Game timing is pending.
 
+Candidate commit `004d97aecbfc413cfeb25720533df6a390f0aa09` passed `cargo sunrise-mod check --release v0.1.1` and `cargo sunrise-mod build` on the Linux VM. The copied `sunnylyrics-0.1.1.smod` matches the VM's SHA-256, `d09322b25b7e4ac119350f63c8f58ece4c2b4b46e9e375cab10bf27b8f508ca2`.
+
 ## Performance verification
 
 | Measurement | Budget | Dev 814d486 result |
@@ -14,7 +16,7 @@ The 0.1.1 candidate passes the HUD's existing lyric string into the layout cache
 | Added integrated server tick time, idle and normal play | 0.1 ms per tick | Pending paired capture |
 | Mod-attributable hitch during normal play | 1 ms | Pending paired capture |
 
-Windows test host: Intel Core i9-10850K, NVIDIA GeForce RTX 5070 Ti. The baseline launched the checksum-verified public Windows Dev 814d486 build in an isolated, muted profile. It exited normally before timing to free the Windows game slot for Elevator. There are no performance samples from that run.
+Windows test host: Intel Core i9-10850K, NVIDIA GeForce RTX 5070 Ti. The baseline launched the checksum-verified public Windows Dev 814d486 build in an isolated, muted profile and exited normally before timing. There are no performance samples from that run. The coordinator reserved the next Sunny Lyrics run after Iron Chests closes its game and the machine is clear.
 
 Use 1280×720, render and simulation distance 8, and copies of the same seed-814486 world. Keep the built-in mods, options, viewpoint and route identical between baseline and candidate. After warm-up, alternate baseline and candidate and collect `sunrise-ctl bench 8` and client/server profiles for idle and a repeatable walk and turn. Capture the candidate with no media session, with English lyrics on the default HUD, and with Scene/world lyrics. Record the run-to-run spread, client tick plus render, server MSPT, and any attributable frames or ticks over 1 ms. Sunny Lyrics registers no ticking server devices. Exercise party traffic separately from the idle server capture.
 
