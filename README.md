@@ -14,6 +14,11 @@
 
 The HUD settings screenshot shows an unreleased development preview of the new cat coats.
 
+| English HUD | English Scene | Cat interaction |
+| --- | --- | --- |
+| ![English karaoke highlights on the HUD beneath the Now Playing card](docs/site/6-english-hud.jpg) | ![English lyrics floating above the coast with karaoke highlights on the HUD](docs/site/7-english-scene.jpg) | ![The right panel cat turns its head after a click while a local song plays](docs/site/8-cat-reaction.png) |
+| 0.1.1 prerelease: English lyrics from a local file on the karaoke HUD. | 0.1.1 prerelease: English lyrics from a local file in Scene mode and on the HUD. | 0.1.1 prerelease: the right panel cat turns toward the player after a click. |
+
 A Sunrise (Minecraft Java 26.3 in Rust) client mod: the synced lyrics of the song you're listening to, line by line,
 on your HUD and floating in the world around you.
 
