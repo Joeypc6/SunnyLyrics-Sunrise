@@ -12,7 +12,7 @@ Rows with evidence from source 7025bc9 or 1db42b5 (Sync, Offline and error state
 | Source | Spotify desktop app | Works | In game with real Spotify songs, 2026-11-28/29 |
 | Source | Browsers and other players | Untested | A silent page in Edge registered no media session in testing; no real browser check |
 | Source | Linux song detection (`playerctl`) | Works | Linux VM run 20261205-125609 on Dev 814d486, current development source (a VM run counts for Linux-only rows, user, 2026-12-05): an MPRIS player's song found through `playerctl`, 59 synced lines from LRCLIB on the HUD, and the panel's play/pause and +10 s reach the player (its log: paused, playing, position +11.6 s) |
-| Source | macOS song detection | Missing | Not built |
+| Source | macOS song detection | Untested | Written on the development source (29c7a79): Spotify and Apple Music through `osascript`, asking only players that are already running, with the panel controls sent to the same app. The parser and controls are unit-tested, and the mod type-checks and passes clippy for aarch64-apple-darwin. Not yet run on a Mac |
 | Source | Kopuz (song and its own lyrics) | Untested | Code only |
 | Lyrics | LRCLIB lookup | Works | In game, many languages |
 | Lyrics | Free-text search and accent-free retry | Works | Unit tests; Turkish song found in game |
