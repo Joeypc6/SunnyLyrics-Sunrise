@@ -80,6 +80,36 @@ fn styled(text: &str, rgb: u32) -> Text {
     Text::literal(text).with_style(st)
 }
 
+/// One world label from a retained mesh (the 0.1 ms frame budget): `text` laid out once, white and full bright, then
+/// tinted `argb` each frame, so colours and fades still change per frame. Placed as a name tag is (its top 0.5 above
+/// `at`, a name tag's size), upright and facing the camera's yaw. `centre` centres it on `at`; otherwise `at` is its
+/// left end. False when there is no mesh yet (the caller draws the name tag instead).
+#[allow(clippy::too_many_arguments)]
+fn mesh_tag(d: &mut dyn WorldDrawContext, at: [f64; 3], right: [f64; 3], text: &str, centre: bool, see_through: bool, backdrop: bool, argb: u32) -> bool {
+    const S: f32 = 0.025;
+    let key = format!("n{}{}{}|{text}", centre as u8, see_through as u8, backdrop as u8);
+    let width = |d: &dyn WorldDrawContext| if centre { d.text_width(&Text::literal(text)) } else { 0.0 };
+    let options = || {
+        let mut o = mod_api::WorldTextOptions::default().with_glowing().with_at([-width(&*d) / 2.0, 0.0]);
+        o.see_through = see_through;
+        o.background = if backdrop { 0x3F00_0000 } else { 0 };
+        o
+    };
+    let Some(mesh) = super::meshes::get(&key, || Text::literal(text), options) else { return false };
+    let (rx, rz) = (right[0] as f32, right[2] as f32);
+    let pose = [rx * S, 0.0, -rz * S, 0.0, 0.0, -S, 0.0, 0.0, rz * S, 0.0, rx * S, 0.0];
+    crate::perf_count(1);
+    if d.draw_text_mesh(mesh, [at[0], at[1] + 0.5, at[2]], pose, argb).is_ok() {
+        return true;
+    }
+    super::meshes::forget(&key);
+    false
+}
+
+fn argb(rgb: u32, alpha: u8) -> u32 {
+    (alpha as u32) << 24 | (rgb & 0xFF_FFFF)
+}
+
 pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg, snap: &Snap, visible: bool) {
     let mut w = WORLD.lock().unwrap_or_else(|e| e.into_inner());
     let now = crate::platform::now_ms();
@@ -192,8 +222,11 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
             let y = pos[1] + (n - 1 - r) as f64 * ROW_GAP;
             // Styled modes never get the name-tag box (one box per word looked bad); Classic follows the setting.
             let opts = NameTagOptions::new(l.current && cfg.see_through, cfg.world_backdrop && !animated, 0xFF).with_faded_alpha(alpha).with_exact_light();
+            let (st, bg) = (l.current && cfg.see_through, cfg.world_backdrop && !animated);
             if !animated {
-                let _ = d.name_tag([pos[0], y, pos[2]], &styled(row, base_rgb), opts);
+                if !mesh_tag(d, [pos[0], y, pos[2]], right, row, true, st, bg, argb(base_rgb, alpha)) {
+                    let _ = d.name_tag([pos[0], y, pos[2]], &styled(row, base_rgb), opts);
+                }
                 continue;
             }
             let row_chars: Vec<char> = row.chars().collect();
@@ -230,8 +263,30 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
                         let at = [pos[0] + right[0] * u, y + u * tilt + lift, pos[2] + right[2] * u];
                         // A word in a shaping script or with marks is one span (the game shapes within a span's run),
                         // coloured as its middle; others colour glyph by glyph.
+                        // From meshes: a whole word (shaping scripts, right-to-left rows) in its middle colour, other
+                        // words glyph by glyph from the word's left end, each glyph's mesh shared by every line.
+                        let word: String = row_chars[s0..s1].iter().collect();
+                        let drawn = if whole || side < 0.0 {
+                            mesh_tag(d, at, right, &word, true, st, false, argb(colour_of((s0 + s1) / 2), alpha))
+                        } else {
+                            let mut x = -(ww as f64) / 2.0;
+                            for j in s0..s1 {
+                                let (c, w) = (row_chars[j].to_string(), widths[j] as f64);
+                                let g = [at[0] + right[0] * x * 0.025, at[1], at[2] + right[2] * x * 0.025];
+                                if !mesh_tag(d, g, right, &c, false, st, false, argb(colour_of(j), alpha)) {
+                                    // Not made yet: this glyph as a name tag, centred where its mesh will be.
+                                    let mid = [g[0] + right[0] * w * 0.0125, g[1], g[2] + right[2] * w * 0.0125];
+                                    let _ = d.name_tag(mid, &styled(&c, colour_of(j)), opts);
+                                }
+                                x += w;
+                            }
+                            true
+                        };
+                        if drawn {
+                            continue;
+                        }
                         let text = if whole {
-                            styled(&row_chars[s0..s1].iter().collect::<String>(), colour_of((s0 + s1) / 2))
+                            styled(&word, colour_of((s0 + s1) / 2))
                         } else {
                             let mut text = Text::literal("");
                             for j in s0..s1 {
