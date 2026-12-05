@@ -25,11 +25,14 @@ const SKY_AHEAD: f64 = 36.0;
 // (the vertical field of view is the same at 21:9; 16 m clipped its top row in the 2560×1080 shot).
 const SKY_UP: f64 = 12.0;
 const SKY_TAU_MS: f32 = 700.0;
+/// cos 100°: a line further round than this from the view is not drawn.
+const BEHIND_COS: f64 = -0.173_648;
 /// Ring around me: the angle between neighbouring lines, and how fast they swing to their places.
 const RING_STEP: f32 = 65.0;
 const RING_TAU_MS: f32 = 180.0;
 /// Ring around me: older lines stay round you this long (Left where sung: `FADE_MS`).
 const RING_FADE_MS: f32 = 12000.0;
+const SKY_FADE_MS: f32 = 2500.0;
 
 struct Label {
     rows: Vec<String>,
@@ -399,7 +402,12 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
     }
     w.ray_eye = eye;
     w.rays = rays;
-    let fade_ms = if place == Placement::Ring { RING_FADE_MS } else { FADE_MS };
+    // In the sky an older line rises a 20× line-height and soon meets the top of the view: it fades faster.
+    let fade_ms = match place {
+        Placement::Ring => RING_FADE_MS,
+        Placement::Sky => SKY_FADE_MS,
+        _ => FADE_MS,
+    };
     w.labels.retain(|l| l.current || l.age < fade_ms);
     while w.labels.len() > MAX_LABELS {
         w.labels.remove(0);
@@ -410,6 +418,7 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
     let secs = snap.lyric_time as f64 / 1000.0;
     let tau = std::f64::consts::TAU;
     let cam_right = right_of(cam_yaw);
+    let (cam_pos, cam_fwd) = (view.camera.position, dir(cam_yaw, 0.0));
     let sky = dir(sky_yaw, 0.0);
     let sky_at = [eye[0] + sky[0] * SKY_AHEAD, eye[1] + SKY_UP, eye[2] + sky[2] * SKY_AHEAD];
     // The current line's fill and active word.
@@ -468,6 +477,13 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
         };
         if l.current {
             active_pos = Some(pos);
+        }
+        // Behind the camera (over 100° off the view, which leaves the widest field of view and a line's half-width
+        // in): no draws. Ring around me keeps lines 65° apart all round, so this halves its glyph draws.
+        let to = [pos[0] - cam_pos[0], 0.0, pos[2] - cam_pos[2]];
+        let flat = (to[0] * to[0] + to[2] * to[2]).sqrt();
+        if flat > 1.0 && (to[0] * cam_fwd[0] + to[2] * cam_fwd[2]) / flat < BEHIND_COS {
+            continue;
         }
         let n = l.rows.len();
         let mut char_base = 0usize;

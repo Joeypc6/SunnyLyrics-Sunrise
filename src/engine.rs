@@ -245,7 +245,9 @@ pub fn tick(cfg: &EngineCfg) {
                     if changed {
                         e.stale_timeline = e.timeline.filter(|&t| t == timeline);
                     } else if e.stale_timeline.is_some_and(|t| t != timeline) {
+                        // The player's own timeline: taken exactly (no seek, so the world lines stay).
                         e.stale_timeline = None;
+                        e.clock.resync(&sample, now);
                     }
                     e.timeline = Some(timeline);
                     if e.stale_timeline.is_some() {

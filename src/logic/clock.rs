@@ -106,6 +106,12 @@ impl Clock {
         result
     }
 
+    /// Take `s` exactly, without counting it as a seek: the player's own timeline arriving after a stand-in one,
+    /// a few hundred ms off at most, which the slew would leave as a standing lag under `SLEW_MIN_MS`.
+    pub fn resync(&mut self, s: &Sample, now: i64) {
+        *self = Clock { base: s.predict(now), at: now, playing: s.playing, rate: s.rate, duration: s.duration_ms, started: true };
+    }
+
     pub fn reset(&mut self) {
         *self = Clock::default();
     }
@@ -173,6 +179,16 @@ mod tests {
             c.update(&s(10_000 + now, now, true), now);
         }
         assert!((c.position(6000) - 16_000).abs() <= 30, "{}", c.position(6000));
+    }
+
+    #[test]
+    fn resync_takes_the_sample_exactly() {
+        let mut c = Clock::default();
+        c.update(&Sample { position_ms: 0, sampled_at: 1000, playing: true, rate: 1.0, duration_ms: 0 }, 1000);
+        c.resync(&Sample { position_ms: 0, sampled_at: 1026, playing: true, rate: 1.0, duration_ms: 0 }, 2000);
+        assert_eq!(c.position(2000), 974);
+        assert_eq!(c.update(&Sample { position_ms: 1000, sampled_at: 2026, playing: true, rate: 1.0, duration_ms: 0 }, 2500), Update::Kept);
+        assert_eq!(c.position(2500), 1474);
     }
 
     #[test]
