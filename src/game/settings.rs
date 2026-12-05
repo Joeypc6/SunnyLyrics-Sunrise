@@ -3,7 +3,7 @@
 //! tick.
 
 use crate::engine::EngineCfg;
-use mod_api::*;
+use crate::sunrise::*;
 use std::sync::OnceLock;
 
 pub const MOD_ID: &str = "sunnylyrics";

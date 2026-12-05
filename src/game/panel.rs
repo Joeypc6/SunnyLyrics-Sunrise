@@ -11,7 +11,7 @@ use super::{theme, tr};
 use crate::engine::{self, Snap, Source, Status};
 use crate::logic::party::ToServer;
 use crate::platform::{Control, MediaError};
-use mod_api::*;
+use crate::sunrise::*;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, Ordering};
 

@@ -5,7 +5,7 @@
 use super::settings::Cfg;
 use crate::engine::{Snap, Status};
 use crate::logic::style::{self, SCENE};
-use mod_api::*;
+use crate::sunrise::*;
 use std::ops::ControlFlow;
 use std::sync::Mutex;
 
@@ -96,7 +96,7 @@ fn rnd(seed: u64, k: u32) -> f64 {
 }
 
 fn styled(text: &str, rgb: u32) -> Text {
-    let mut st = mod_api::text::TextStyle::default();
+    let mut st = crate::sunrise::TextStyle::default();
     st.color = Some(format!("#{:06X}", rgb & 0xFF_FFFF));
     Text::literal(text).with_style(st)
 }
@@ -195,7 +195,7 @@ fn tag_options(see_through: bool, alpha: u8, _px: f64) -> NameTagOptions {
 /// the row's left edge; a soft glow sits behind, then the text with a dark outline, full bright.
 #[allow(clippy::too_many_arguments)]
 fn posed_row(d: &mut dyn WorldDrawContext, at: [f64; 3], right: [f64; 3], back: [f64; 3], px: f64, row: &str, show: usize, colour: u32, a: f32, glow_level: u32) {
-    use mod_api::WorldTextOptions;
+    use crate::sunrise::WorldTextOptions;
     let s = px as f32;
     // Columns: text x → camera right, text y (down) → world down, text z → toward the camera.
     // That is a name tag's basis without the pitch, so the front (+z) always faces the camera: `right` comes from the
@@ -283,7 +283,7 @@ fn row_pieces(d: &dyn WorldDrawContext, row: &str, show: usize) -> std::sync::Ar
             (text, left)
         };
         let in_font = |k: String| {
-            let mut st = mod_api::text::TextStyle::default();
+            let mut st = crate::sunrise::TextStyle::default();
             st.font = Some(crate::logic::arabic::KERN_FONT.to_string());
             Text::literal(k).with_style(st)
         };

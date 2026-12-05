@@ -6,7 +6,7 @@ use super::theme;
 use crate::engine::{Snap, Status, Track};
 use crate::logic::style::{self, Style};
 use crate::logic::{ease_out, karaoke};
-use mod_api::*;
+use crate::sunrise::*;
 use std::sync::Mutex;
 
 const SLIDE_MS: f32 = 220.0;
@@ -47,7 +47,7 @@ fn laid(d: &dyn DrawContext, text: &str) -> std::sync::Arc<Laid> {
     LAID.get(text, || match a::laid_out(text, usize::MAX, |s| d.text_width(s)) {
         Some((w, pieces)) => {
             let one = a::kerned_logical(text, usize::MAX).or_else(|| a::kerned(&pieces, |s| d.text_width(s))).map(|k| {
-                let mut st = mod_api::text::TextStyle::default();
+                let mut st = crate::sunrise::TextStyle::default();
                 st.font = Some(a::KERN_FONT.to_string());
                 Text::literal(k).with_style(st)
             });
@@ -62,7 +62,7 @@ fn laid(d: &dyn DrawContext, text: &str) -> std::sync::Arc<Laid> {
 /// first (2026-11-28 user test: "gaps between letters"). Others go to the font as one string.
 pub fn draw_line(d: &mut dyn DrawContext, text: &str, at: [f32; 2], scale: f32, argb: u32, shadow: bool) {
     let l = laid(&*d, text);
-    let ops = [mod_api::client::hud_layout::PoseOp::Translate(at[0], at[1]), mod_api::client::hud_layout::PoseOp::Scale(scale, scale)];
+    let ops = [crate::sunrise::PoseOp::Translate(at[0], at[1]), crate::sunrise::PoseOp::Scale(scale, scale)];
     // A line drawn as one string (in the kerning font, or plain) is drawn from its retained mesh, made once.
     if l.2.is_some() || l.1.is_none() {
         let key = format!("g{}{}", u8::from(shadow), text);
@@ -520,7 +520,7 @@ fn draw_batch(d: &mut dyn DrawContext, items: &[(String, [f32; 2], f32, u32, boo
     let drawn = d.draw_gui(&mut |c: &mut dyn GuiCanvas| {
         for (k, (_, at, scale, colour, _)) in items.iter().enumerate() {
             let Some(mesh) = meshes[k] else { continue };
-            let ops = [mod_api::client::hud_layout::PoseOp::Translate(at[0], at[1]), mod_api::client::hud_layout::PoseOp::Scale(*scale, *scale)];
+            let ops = [crate::sunrise::PoseOp::Translate(at[0], at[1]), crate::sunrise::PoseOp::Scale(*scale, *scale)];
             if c.scope(&ops, None, &mut |c: &mut dyn GuiCanvas| c.draw_text_mesh(mesh, *colour)).is_err() {
                 failed[k] = true;
             }

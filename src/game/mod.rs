@@ -11,7 +11,7 @@ pub mod settings;
 pub mod theme;
 pub mod world;
 
-use mod_api::*;
+use crate::sunrise::*;
 use settings::MOD_ID;
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;

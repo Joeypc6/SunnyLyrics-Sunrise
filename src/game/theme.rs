@@ -2,7 +2,7 @@
 //! panel and the HUD cards match the launcher and the website (2026-11-27 feedback). Colours as the launcher's
 //! `themes.rs` and `paint.rs` define them; drawn with plain fills and gradients.
 
-use mod_api::*;
+use crate::sunrise::*;
 
 /// The sky behind the window, top to bottom.
 pub const SKY: [u32; 6] = [0x1F1A1C, 0x2C2427, 0x3B2F2E, 0x5A4034, 0x8F5E3E, 0xD9935A];

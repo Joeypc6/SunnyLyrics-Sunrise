@@ -31,7 +31,7 @@
 //! Drawn as filled pixel runs, not as a texture: the panel's background pass didn't show the PNG textures in the
 //! 2026-11-27 test.
 
-use mod_api::*;
+use crate::sunrise::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 

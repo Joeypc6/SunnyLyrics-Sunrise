@@ -15,8 +15,10 @@ mod game;
 pub mod logic;
 pub mod platform;
 pub mod spotify;
+/// The engine API, re-exported for the rest of the mod (one place to change on an SDK migration).
+pub mod sunrise;
 
-use mod_api::*;
+use crate::sunrise::*;
 
 #[derive(Default)]
 struct Mod;

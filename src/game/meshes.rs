@@ -7,7 +7,7 @@
 //! with [`prepare`] (outside any GUI drawing group, where `prepare_text` is allowed) and drops meshes unused for a few
 //! seconds. A missing or stale mesh only means that one draw takes the old path.
 
-use mod_api::*;
+use crate::sunrise::*;
 use std::collections::HashMap;
 use std::sync::Mutex;
 

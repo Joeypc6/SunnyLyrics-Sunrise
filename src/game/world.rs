@@ -3,7 +3,7 @@
 
 use super::settings::{Cfg, Where};
 use crate::engine::{Snap, Status};
-use mod_api::*;
+use crate::sunrise::*;
 use std::sync::Mutex;
 
 const MAX_LABELS: usize = 4;
@@ -75,7 +75,7 @@ pub fn glide_lead() -> [f64; 3] {
 }
 
 fn styled(text: &str, rgb: u32) -> Text {
-    let mut st = mod_api::text::TextStyle::default();
+    let mut st = crate::sunrise::TextStyle::default();
     st.color = Some(format!("#{:06X}", rgb & 0xFF_FFFF));
     Text::literal(text).with_style(st)
 }
@@ -90,7 +90,7 @@ fn mesh_tag(d: &mut dyn WorldDrawContext, at: [f64; 3], right: [f64; 3], text: &
     let key = format!("n{}{}{}|{text}", centre as u8, see_through as u8, backdrop as u8);
     let width = |d: &dyn WorldDrawContext| if centre { d.text_width(&Text::literal(text)) } else { 0.0 };
     let options = || {
-        let mut o = mod_api::WorldTextOptions::default().with_glowing().with_at([-width(&*d) / 2.0, 0.0]);
+        let mut o = crate::sunrise::WorldTextOptions::default().with_glowing().with_at([-width(&*d) / 2.0, 0.0]);
         o.see_through = see_through;
         o.background = if backdrop { 0x3F00_0000 } else { 0 };
         o
