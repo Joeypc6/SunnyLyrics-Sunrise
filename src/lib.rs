@@ -39,6 +39,9 @@ mod perf {
     /// Text draws issued since the last log line.
     pub static DRAWS: AtomicU64 = AtomicU64::new(0);
     static LOGGED: AtomicBool = AtomicBool::new(false);
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    /// Seconds since START at the last log line.
+    static LAST: AtomicU64 = AtomicU64::new(0);
 
     pub fn on() -> bool {
         *ON.get_or_init(|| std::env::var_os("SUNNYLYRICS_PERF").is_some())
@@ -53,7 +56,11 @@ mod perf {
         let r = f();
         slot[0].fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
         let n = slot[1].fetch_add(1, Relaxed) + 1;
-        if std::ptr::eq(slot, &GUI) && n.is_multiple_of(1000) && !LOGGED.swap(true, Relaxed) {
+        // Every 1000 frames, or every 10 s on a slow machine (a software renderer may draw only a few frames a second).
+        let secs = START.get_or_init(std::time::Instant::now).elapsed().as_secs();
+        let due = n.is_multiple_of(1000) || secs >= LAST.load(Relaxed) + 10;
+        if std::ptr::eq(slot, &GUI) && due && !LOGGED.swap(true, Relaxed) {
+            LAST.store(secs, Relaxed);
             let us = |s: &[AtomicU64; 2]| {
                 let (ns, k) = (s[0].swap(0, Relaxed), s[1].swap(0, Relaxed));
                 if k == 0 { 0.0 } else { ns as f64 / k as f64 / 1000.0 }

@@ -18,6 +18,10 @@ struct Label {
     /// Playing time since it stopped being current (ms); frozen while paused.
     age: f32,
     current: bool,
+    /// How far it has been pushed up (blocks) to make room for the lines after it, and where it is easing to: a new
+    /// line appears where the last one was (2026-12-05 VM test: the two overlapped until the old one faded).
+    lift: f64,
+    lift_to: f64,
 }
 
 struct World {
@@ -115,7 +119,13 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
             && !track.lines[i].text.is_empty()
         {
             let at = ahead(eye, cam_yaw, cfg);
-            w.labels.push(Label { rows: split(&track.lines[i].text), at, age: 0.0, current: true });
+            let rows = split(&track.lines[i].text);
+            // The older lines move up by the new line's height, so they stack above it instead of under it.
+            let room = rows.len() as f64 * ROW_GAP + 0.08;
+            for l in &mut w.labels {
+                l.lift_to += room;
+            }
+            w.labels.push(Label { rows, at, age: 0.0, current: true, lift: 0.0, lift_to: 0.0 });
         }
     }
     // Age the old lines while the song plays; drop the faded and the extras.
@@ -124,6 +134,8 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
         if !l.current && playing {
             l.age += dt;
         }
+        // Ease toward the room made for newer lines (about a fifth of a second).
+        l.lift += (l.lift_to - l.lift) * (dt as f64 / 60.0).min(1.0);
     }
     w.labels.retain(|l| l.current || l.age < FADE_MS);
     while w.labels.len() > MAX_LABELS {
@@ -161,7 +173,7 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
             }
             let k = (l.age / FADE_MS).clamp(0.0, 1.0);
             let rise = RISE_PER_S * l.age as f64 / 1000.0;
-            ([l.at[0], l.at[1] + rise, l.at[2]], cfg.text, (200.0 * (1.0 - k) + 26.0 * k) as u8)
+            ([l.at[0], l.at[1] + rise + l.lift, l.at[2]], cfg.text, (200.0 * (1.0 - k) + 26.0 * k) as u8)
         };
         // Drift: a slow sway and bob of the whole line.
         let pos = if animated {

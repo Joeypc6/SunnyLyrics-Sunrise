@@ -338,7 +338,9 @@ impl World {
     fn heart_step(&mut self, now: i64, meet: Option<f32>) -> bool {
         match self.heart {
             None => {
-                let quiet = self.cats.iter().all(|c| c.playing.is_none() && c.walk.is_none() && c.idle.is_none() && c.offset == 0.0);
+                // The right cat may start from wherever its last walk left it; the left one must be home.
+                let quiet = self.cats.iter().all(|c| c.playing.is_none() && c.walk.is_none() && c.idle.is_none())
+                    && self.cats[0].offset == 0.0;
                 if meet.is_none() || !quiet || now < self.next_heart {
                     return false;
                 }
@@ -362,7 +364,7 @@ impl World {
                 }
                 let Some(to) = meet else { return false };
                 self.cats[0].facing_left = true;
-                self.cats[1].walk = Some((0.0, to, now));
+                self.cats[1].walk = Some((self.cats[1].offset, to, now));
                 self.heart = Some(Heart::Walking);
                 true
             }
@@ -452,7 +454,7 @@ impl World {
             if now >= self.next_walk && c.state == SIT && room[i].abs() > 8.0 {
                 let to = if c.offset != 0.0 { 0.0 } else { room[i] * (0.5 + 0.5 * random(seed)) };
                 c.walk = Some((c.offset, to, now));
-                self.next_walk = now + between(seed, [60000.0, 180000.0]);
+                self.next_walk = now + if demo() { between(seed, [3000.0, 6000.0]) } else { between(seed, [60000.0, 180000.0]) };
                 continue;
             }
             // Otherwise one of its actions, the launcher's weights; the cat drifts back to its home state.
