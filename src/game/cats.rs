@@ -31,7 +31,7 @@
 //! Drawn as filled pixel runs, not as a texture: the panel's background pass didn't show the PNG textures in the
 //! 2026-11-27 test.
 
-use mod_api::*;
+use crate::sunrise::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -207,6 +207,8 @@ struct Life {
     coat: usize,
     state: u8,
     playing: Option<(usize, i64)>,
+    /// The clip under way plays backwards (from its end pose to its start, ending in its `from` state).
+    reversed: bool,
     last: usize,
     next_at: i64,
     /// Texels from its home spot, and a walk under way: (from, to, since).
@@ -227,6 +229,7 @@ impl Life {
             coat: coat_i,
             state,
             playing: None,
+            reversed: false,
             last: usize::MAX,
             next_at: now + between(seed, [4000.0, 12000.0]),
             offset: 0.0,
@@ -335,10 +338,33 @@ impl World {
     fn heart_step(&mut self, now: i64, meet: Option<f32>) -> bool {
         match self.heart {
             None => {
-                let ready = self.cats.iter().all(|c| c.state == SIT && c.playing.is_none() && c.walk.is_none() && c.idle.is_none() && c.offset == 0.0);
-                let Some(to) = meet.filter(|_| ready && now >= self.next_heart) else { return false };
+                // The right cat may start from wherever its last walk left it; the left one must be home.
+                let quiet = self.cats.iter().all(|c| c.playing.is_none() && c.walk.is_none() && c.idle.is_none())
+                    && self.cats[0].offset == 0.0;
+                if meet.is_none() || !quiet || now < self.next_heart {
+                    return false;
+                }
+                // A loafing or sleeping cat sits up first (a loaf-home cat would almost never be sitting then): "lie
+                // down" backwards from the loaf, "wake and sit up" from sleep. The heart starts once both sit.
+                let mut waiting = false;
+                for c in &mut self.cats {
+                    let (name, reversed) = match c.state {
+                        SIT => continue,
+                        LOAF => ("lie down", true),
+                        _ => ("wake and sit up", false),
+                    };
+                    if let Some(k) = coat(c.coat).and_then(|co| co.clip(name)) {
+                        c.playing = Some((k, now));
+                        c.reversed = reversed;
+                        waiting = true;
+                    }
+                }
+                if waiting {
+                    return true;
+                }
+                let Some(to) = meet else { return false };
                 self.cats[0].facing_left = true;
-                self.cats[1].walk = Some((0.0, to, now));
+                self.cats[1].walk = Some((self.cats[1].offset, to, now));
                 self.heart = Some(Heart::Walking);
                 true
             }
@@ -384,7 +410,10 @@ impl World {
             let list = &coat.clips;
             if let Some((k, since)) = c.playing {
                 if now - since >= list[k].length() {
-                    if list[k].to != 255 {
+                    if c.reversed {
+                        c.state = list[k].from;
+                        c.reversed = false;
+                    } else if list[k].to != 255 {
                         c.state = list[k].to;
                     }
                     c.last = k;
@@ -422,10 +451,10 @@ impl World {
                 continue;
             }
             // A walk, when it's time and this cat is sitting up: toward the middle, and back home the next time.
-            if now >= self.next_walk && c.state == SIT && room[i] > 8.0 {
-                let to = if c.offset != 0.0 { 0.0 } else { room[i] * (0.5 + 0.5 * random(seed)) * if i == 0 { 1.0 } else { -1.0 } };
+            if now >= self.next_walk && c.state == SIT && room[i].abs() > 8.0 {
+                let to = if c.offset != 0.0 { 0.0 } else { room[i] * (0.5 + 0.5 * random(seed)) };
                 c.walk = Some((c.offset, to, now));
-                self.next_walk = now + between(seed, [60000.0, 180000.0]);
+                self.next_walk = now + if demo() { between(seed, [3000.0, 6000.0]) } else { between(seed, [60000.0, 180000.0]) };
                 continue;
             }
             // Otherwise one of its actions, the launcher's weights; the cat drifts back to its home state.
@@ -461,6 +490,7 @@ impl World {
         if let Some((k, since)) = c.playing {
             let a = &coat.clips[k];
             let f = (((now - since) / i64::from(a.frame_ms.max(1))) as usize).min(a.frames.len() - 1);
+            let f = if c.reversed { a.frames.len() - 1 - f } else { f };
             return Some((coat, coat.frames.get(a.frames[f] as usize)?, c.facing_left));
         }
         if let (Some(since), Some((a, _))) = (c.idle, c.idle_clip()) {
@@ -511,11 +541,20 @@ pub fn on_title_bar(d: &mut dyn DrawContext, screen_top: f32, [x, y, w, h]: [f32
     }
     if ANIMATE.load(Ordering::Relaxed) {
         // Each may walk up to a third of the bar toward the middle, never past it; none on a narrow or in-bar panel.
-        let walk = if above && w >= 220.0 { ((w / 2.0 - 20.0 - PIC_W * s) / s).min(w / 3.0 / s).max(0.0) } else { 0.0 };
+        // Above the bar each walks toward the middle, up to a third of the bar; inside the bar (a large GUI scale) the
+        // right cat walks right along the bar, short of the page name at its right end. None on a narrow panel.
+        let room = if !(w >= 220.0) {
+            [0.0, 0.0]
+        } else if above {
+            let walk = ((w / 2.0 - 20.0 - PIC_W * s) / s).min(w / 3.0 / s).max(0.0);
+            [walk, -walk]
+        } else {
+            [0.0, ((x + w - 90.0 - homes[1] - PIC_W * s) / s).max(0.0)]
+        };
         // The heart needs the right cat to reach the left one: its offset to sit back to back.
         let meet = (homes[0] + HEART_GAP * s - homes[1]) / s;
-        let meet = (walk > 0.0 && meet < -8.0).then_some(meet);
-        world.advance(now, [walk, walk], meet);
+        let meet = (room[1] != 0.0 && meet < -2.0).then_some(meet);
+        world.advance(now, room, meet);
     } else {
         world.heart = None;
         for c in &mut world.cats {
@@ -643,11 +682,11 @@ mod tests {
         w.cats[1].next_at = 0;
         w.next_walk = 0;
         w.cats[0].next_at = i64::MAX;
-        w.advance(10, [40.0, 40.0], None);
+        w.advance(10, [40.0, -40.0], None);
         assert!(w.cats[1].walk.is_some());
         assert_eq!(w.frame(1, 20).map(|f| f.2), Some(true));
         for t in (10..20_000).step_by(16) {
-            w.advance(t, [40.0, 40.0], None);
+            w.advance(t, [40.0, -40.0], None);
         }
         assert!(w.cats[1].walk.is_none() && w.cats[1].offset < 0.0);
         // The heart: the left cat turns, the right one walks over, both play it, then the walker goes home.
@@ -661,12 +700,27 @@ mod tests {
         w.next_heart = 0;
         let mut seen = (false, false);
         for t in (0..30_000).step_by(16) {
-            w.advance(t, [60.0, 60.0], Some(-40.0));
+            w.advance(t, [60.0, -60.0], Some(-40.0));
             seen.0 |= w.cats[0].facing_left && w.cats[1].walk.is_some();
             seen.1 |= matches!(w.heart, Some(Heart::Playing(_))) && w.cats.iter().all(|c| c.playing.is_some());
         }
         assert!(seen.0 && seen.1, "turn, walk over, heart together");
         assert!(w.heart.is_none() && !w.cats[0].facing_left, "and back to normal");
+        // From the default pair at rest (the tabby loafing), the tabby sits up first, then they make the heart.
+        let mut w = World::new(0, false);
+        assert_eq!(w.cats[0].state, LOAF);
+        for c in &mut w.cats {
+            c.next_at = i64::MAX;
+            c.idle_next = i64::MAX;
+        }
+        w.next_walk = i64::MAX;
+        w.next_heart = 0;
+        let mut hearted = false;
+        for t in (0..40_000).step_by(16) {
+            w.advance(t, [60.0, -60.0], Some(-40.0));
+            hearted |= matches!(w.heart, Some(Heart::Playing(_)));
+        }
+        assert!(hearted, "a loafing cat sits up and joins the heart");
         // Random pairs: two different coats, never the last pair back to back.
         let mut seed = 7u64;
         let mut last = [TABBY, SIAMESE];

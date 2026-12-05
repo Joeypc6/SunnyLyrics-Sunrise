@@ -3,7 +3,7 @@
 
 use crate::engine::Snap;
 use crate::platform::ART_SIZE;
-use mod_api::*;
+use crate::sunrise::*;
 use std::sync::{Arc, Mutex};
 
 const ID: &str = "sunnylyrics:dynamic/cover";

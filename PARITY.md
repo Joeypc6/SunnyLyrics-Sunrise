@@ -2,7 +2,7 @@
 
 Audited 2026-12-05 against the mod's own plan (Sunny Lyrics is a clean-room original, so there is no Java mod to match). Each status rests on the code plus tests or in-game evidence from the Windows PC (a Linux VM run counts only for Linux-only rows); a feature with no evidence on a current build is marked Untested. The current release is v0.1.1-alpha.2 for Sunrise Dev 814d486.
 
-**Score: 28 of 34 rows work = 82%.**
+**Score: 33 of 39 rows work = 85%.**
 
 | Area | Feature | Status | Evidence / notes |
 |---|---|---|---|
@@ -20,6 +20,7 @@ Audited 2026-12-05 against the mod's own plan (Sunny Lyrics is a clean-room orig
 | HUD | Ribbon layout | Works | In game on Dev 814d486 |
 | HUD | Card layout | Works | In game, 2026-11-27/29 |
 | HUD | Compact layout | Works | PC run fixes-1 on Dev 814d486, source 327c7fd, 2026-12-05 (shot 04-compact) |
+| HUD | Karaoke strip layout | Works | PC run fixes-place6 on Dev 814d486, 2026-12-05 (source ca77f5c): a full-width band with the line filling as it is sung and the next line under it (shot strip-2) |
 | HUD | Floating layout | Works | PC run fixes-1 on Dev 814d486, source 327c7fd, 2026-12-05 (shot 05-floating) |
 | HUD | Karaoke styles (Classic, Vibrant, Rainbow, Album colours) | Works | In game, 2026-11-27/28 |
 | HUD | Now-playing card with album cover | Works | PC run fixes-1 on Dev 814d486, source 327c7fd, 2026-12-05: the Windows media fixture's cover shows on the card (shot 03-card) |
@@ -28,6 +29,10 @@ Audited 2026-12-05 against the mod's own plan (Sunny Lyrics is a clean-room orig
 | Scripts | Chinese, Japanese, Korean wrapping | Works | In game, 2026-11-28 |
 | World | Scene style (lyrics floating in the world) | Works | In game on Dev 814d486 |
 | World | Other world styles and Follow me | Works | In game, 2026-11-27; Classic, Vibrant and Rainbow again in PC run fixes-2a on Dev 814d486, 2026-12-05 (drawn from retained meshes, source 4b79ed0) |
+| World | Follow me at any speed, kept in open air | Works | PC run fixes-place6 on Dev 814d486, 2026-12-05 (source ca77f5c): the follow probe logged the line 3.51 m from the eye walking, sprinting, in creative flight and sprint-flight, falling (102 m/s) and on an elytra with rockets (84 m/s), in view in every shot; with a stone wall 2 blocks ahead the line sat in front of it at the same apparent size |
+| World | In the sky placement | Works | PC run fixes-place6 on Dev 814d486, 2026-12-05 (source ca77f5c): big lines high up ahead, readable looking level or up (shots sky-up, sky-level) |
+| World | Ring around me placement | Works | PC run fixes-place6 on Dev 814d486, 2026-12-05 (source ca77f5c): the new line ahead, older ones stepped off to the left round the player (shots ring-ahead, ring-left), in front of a block placed in their way (ring-wall) |
+| Panel | Placement button (HUD, Karaoke strip, Follow me, In the sky, Ring around me, Left where sung) | Works | PC run fixes-place6 on Dev 814d486, 2026-12-05 (source ca77f5c): each click moves to the next placement and the label follows |
 | Panel | Lyrics panel: now playing, seek, play/pause | Works | In game on Dev 814d486 |
 | Panel | Line and word timing offsets | Works | In game, 2026-11-27 |
 | Panel | Settings pages and colour picker | Works | In game on Dev 814d486 |

@@ -2,7 +2,7 @@
 
 # Sunny Lyrics
 
-**0.1.1 alpha.1** targets Sunrise Dev `814d486`. The [published v0.1.0 download](https://github.com/Joeypc6/SunnyLyrics-Sunrise/releases/tag/v0.1.0) targets Dev `ba1f24e`.
+**0.1.1 alpha.3** targets Sunrise Dev `814d486`. The [published v0.1.0 download](https://github.com/Joeypc6/SunnyLyrics-Sunrise/releases/tag/v0.1.0) targets Dev `ba1f24e`.
 
 ![Arabic lyrics on the HUD with the karaoke fill and the same line floating in the world](docs/site/1-arabic.jpg)
 
@@ -27,6 +27,7 @@ on your HUD and floating in the world around you.
 - Finds the song through the system media controls (Windows; Linux with `playerctl`): Spotify, browsers, players.
 - Looks the lyrics up on [LRCLIB](https://lrclib.net) at runtime, or uses your own `.lrc` files in
   `config/sunnylyrics/lyrics/`. **It ships no lyrics** and keeps found ones in memory only.
+- Placements, switched with one button on the ; panel: the HUD, a karaoke strip, Follow me (a steady distance ahead at any speed), In the sky, Ring around me and Left where sung. World lines stay in open air in front of walls.
 - Settings in Options > Mods; keys ' (show/hide) and ; (Lyrics panel); a W guide page.
 
 ## Alpha verification

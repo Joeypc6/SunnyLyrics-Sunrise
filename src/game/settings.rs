@@ -3,7 +3,7 @@
 //! tick.
 
 use crate::engine::EngineCfg;
-use mod_api::*;
+use crate::sunrise::*;
 use std::sync::OnceLock;
 
 pub const MOD_ID: &str = "sunnylyrics";
@@ -22,6 +22,17 @@ pub enum Layout {
     Card,
     Compact,
     Floating,
+    /// Karaoke strip: a full-width band above the hotbar, the current line big and the next one small.
+    Strip,
+}
+
+/// Where world lyrics go (the World tab's Placement).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placement {
+    Sung,
+    Follow,
+    Sky,
+    Ring,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,7 +85,9 @@ pub struct Cfg {
     pub hide_paused: bool,
     /// Word timing offset in ms (spec 09).
     pub word_offset: i64,
+    /// Placement is Follow me (the Scene style's follow).
     pub follow: bool,
+    pub placement: Placement,
     pub world_distance: f64,
     pub world_height: f64,
     pub world_backdrop: bool,
@@ -150,7 +163,7 @@ pub const DEFS: &[Def] = &[
     Def { key: "corner_always", label: ("sunnylyrics.setting.corner_always", "Keep the card shown"), kind: Toggle(false), page: Display, tip: Some(("sunnylyrics.setting.corner_always.tooltip", "Shows the now-playing card for as long as a song is playing.")) },
     Def { key: "duck_music", label: ("sunnylyrics.setting.duck_music", "Quiet Minecraft's music"), kind: Toggle(true), page: Display, tip: Some(("sunnylyrics.setting.duck_music.tooltip", "Fades the game's own music out while your song plays, and back in after.")) },
     Def { key: "hide_paused", label: ("sunnylyrics.setting.hide_paused", "Hide when paused"), kind: Toggle(true), page: Display, tip: Some(("sunnylyrics.setting.hide_paused.tooltip", "Hides the lyrics 5 seconds after your music pauses or stops.")) },
-    Def { key: "hud_layout", label: ("sunnylyrics.setting.hud_layout", "HUD layout"), kind: Choice(&[("sunnylyrics.option.ribbon", "Ribbon"), ("sunnylyrics.option.card", "Card"), ("sunnylyrics.option.compact", "Compact"), ("sunnylyrics.option.floating", "Floating")], 0), page: Hud, tip: Some(("sunnylyrics.setting.hud_layout.tooltip", "Ribbon: lines on a soft panel. Card: a dark glass card with the song and a progress bar. Compact: one line. Floating: text only.")) },
+    Def { key: "hud_layout", label: ("sunnylyrics.setting.hud_layout", "HUD layout"), kind: Choice(&[("sunnylyrics.option.ribbon", "Ribbon"), ("sunnylyrics.option.card", "Card"), ("sunnylyrics.option.compact", "Compact"), ("sunnylyrics.option.floating", "Floating"), ("sunnylyrics.option.strip", "Karaoke strip")], 0), page: Hud, tip: Some(("sunnylyrics.setting.hud_layout.tooltip", "Ribbon: lines on a soft panel. Card: a dark glass card with the song and a progress bar. Compact: one line. Floating: text only. Karaoke strip: a wide band with the line big and the next one below.")) },
     Def { key: "lines_shown", label: ("sunnylyrics.setting.lines_shown", "Lines shown"), kind: Choice(&[("sunnylyrics.option.lines_1", "1"), ("sunnylyrics.option.lines_3", "3"), ("sunnylyrics.option.lines_5", "5")], 1), page: Hud, tip: None },
     Def { key: "hud_position", label: ("sunnylyrics.setting.hud_position", "Position"), kind: Choice(&[("sunnylyrics.option.top", "Top"), ("sunnylyrics.option.hotbar", "Above the hotbar"), ("sunnylyrics.option.left", "Left"), ("sunnylyrics.option.right", "Right")], 1), page: Hud, tip: None },
     Def { key: "hud_scale", label: ("sunnylyrics.setting.hud_scale", "Text size"), kind: Range(0.5, 3.0, 0.05, 1.25, "×"), page: Hud, tip: None },
@@ -159,8 +172,8 @@ pub const DEFS: &[Def] = &[
     Def { key: "hud_y", label: ("sunnylyrics.setting.hud_y", "Move up / down"), kind: Range(-200.0, 200.0, 1.0, 0.0, ""), page: Hud, tip: None },
     Def { key: "prev_next", label: ("sunnylyrics.setting.prev_next", "Lines around the current one"), kind: Toggle(true), page: Hud, tip: None },
     Def { key: "song_title", label: ("sunnylyrics.setting.song_title", "Song title chip"), kind: Toggle(true), page: Hud, tip: None },
-    Def { key: "world_placement", label: ("sunnylyrics.setting.world_placement", "Placement"), kind: Choice(&[("sunnylyrics.option.left_where_sung", "Left where sung"), ("sunnylyrics.option.follow_me", "Follow me")], 0), page: World, tip: None },
-    Def { key: "world_distance", label: ("sunnylyrics.setting.world_distance", "Distance"), kind: Range(1.5, 8.0, 0.25, 3.5, " m"), page: World, tip: None },
+    Def { key: "world_placement", label: ("sunnylyrics.setting.world_placement", "Placement"), kind: Choice(&[("sunnylyrics.option.left_where_sung", "Left where sung"), ("sunnylyrics.option.follow_me", "Follow me"), ("sunnylyrics.option.in_the_sky", "In the sky"), ("sunnylyrics.option.ring", "Ring around me")], 0), page: World, tip: Some(("sunnylyrics.setting.world_placement.tooltip", "Left where sung: lines stay where you heard them. Follow me: the line stays ahead of you at the distance below, at any speed. In the sky: big lines high up ahead. Ring around me: lines circle you. The Scene style places its own lines (Follow me works there too).")) },
+    Def { key: "world_distance", label: ("sunnylyrics.setting.world_distance", "Distance"), kind: Range(1.5, 8.0, 0.25, 3.5, " m"), page: World, tip: Some(("sunnylyrics.setting.world_distance.tooltip", "How far ahead the lines are: Follow me, Ring around me and new lines left where sung.")) },
     Def { key: "world_height", label: ("sunnylyrics.setting.world_height", "Height"), kind: Range(-1.5, 2.0, 0.05, 0.3, " m"), page: World, tip: None },
     Def { key: "text_size", label: ("sunnylyrics.setting.text_size", "Text size"), kind: Range(0.5, 2.0, 0.05, 1.0, "×"), page: World, tip: Some(("sunnylyrics.setting.text_size.tooltip", "Bigger brings lyrics nearer for now; once Sunrise can scale world text they keep their place and grow.")) },
     Def { key: "glow", label: ("sunnylyrics.setting.glow", "Glow"), kind: Choice(&[("sunnylyrics.option.glow_off", "Off"), ("sunnylyrics.option.glow_soft", "Soft"), ("sunnylyrics.option.glow_strong", "Strong")], 1), page: World, tip: None },
@@ -289,6 +302,7 @@ pub fn read(h: &dyn ClientHost) -> Cfg {
             1 => Layout::Card,
             2 => Layout::Compact,
             3 => Layout::Floating,
+            4 => Layout::Strip,
             _ => Layout::Ribbon,
         },
         lines_shown: match c(h, "lines_shown") {
@@ -306,6 +320,12 @@ pub fn read(h: &dyn ClientHost) -> Cfg {
         hide_paused: b(h, "hide_paused"),
         word_offset: f(h, "word_offset").round() as i64,
         follow: c(h, "world_placement") == 1,
+        placement: match c(h, "world_placement") {
+            1 => Placement::Follow,
+            2 => Placement::Sky,
+            3 => Placement::Ring,
+            _ => Placement::Sung,
+        },
         world_distance: f(h, "world_distance"),
         world_height: f(h, "world_height"),
         world_backdrop: b(h, "world_backdrop"),
@@ -387,6 +407,61 @@ pub fn step(h: &mut dyn ClientHost, d: &Def, steps: f64) {
     let (Some(k), Range(min, max, step, ..)) = (key(d.key), d.kind) else { return };
     let v = ((f(&*h, d.key) + steps * step) / step).round() * step;
     let _ = h.set_setting(k, SettingValue::Range(v.clamp(min, max)));
+}
+
+/// Set choice setting `k` to option `v`.
+pub fn set_choice(h: &mut dyn ClientHost, k: &str, v: u32) {
+    if let Some(key) = key(k) {
+        let _ = h.set_setting(key, SettingValue::Choice(v as usize));
+    }
+}
+
+/// One of the `;` panel's Placement presets: its name (lang key, English) and the show, HUD layout and world placement
+/// options it sets (`None` leaves that setting as it is).
+pub struct Preset {
+    pub name: (&'static str, &'static str),
+    pub show: u32,
+    pub layout: Option<u32>,
+    pub place: Option<u32>,
+}
+
+const fn preset(key: &'static str, en: &'static str, show: u32, layout: Option<u32>, place: Option<u32>) -> Preset {
+    Preset { name: (key, en), show, layout, place }
+}
+
+pub const PRESETS: [Preset; 6] = [
+    // HUD keeps the chosen layout (Ribbon, Card...), leaving only the strip.
+    preset("sunnylyrics.preset.hud", "HUD", 0, None, None),
+    preset("sunnylyrics.preset.strip", "Karaoke strip", 0, Some(4), None),
+    preset("sunnylyrics.preset.follow", "Follow me", 1, None, Some(1)),
+    preset("sunnylyrics.preset.sky", "In the sky", 1, None, Some(2)),
+    preset("sunnylyrics.preset.ring", "Ring around me", 1, None, Some(3)),
+    preset("sunnylyrics.preset.sung", "Left where sung", 1, None, Some(0)),
+];
+
+/// The preset the settings match now (HUD: by layout; world: by placement), if any.
+pub fn preset_now(h: &dyn ClientHost) -> Option<usize> {
+    let (show, layout, place) = (c(h, "show"), c(h, "hud_layout"), c(h, "world_placement"));
+    match show {
+        0 => Some(if layout == 4 { 1 } else { 0 }),
+        1 => PRESETS.iter().position(|p| p.show == 1 && p.place == Some(place)),
+        _ => None,
+    }
+}
+
+/// Switch to the next preset.
+pub fn next_preset(h: &mut dyn ClientHost) {
+    let i = preset_now(&*h).map_or(0, |i| (i + 1) % PRESETS.len());
+    let Preset { show, layout, place, .. } = PRESETS[i];
+    set_choice(h, "show", show);
+    match layout {
+        Some(v) => set_choice(h, "hud_layout", v),
+        None if show == 0 && c(&*h, "hud_layout") == 4 => set_choice(h, "hud_layout", 0),
+        None => {}
+    }
+    if let Some(v) = place {
+        set_choice(h, "world_placement", v);
+    }
 }
 
 /// Back to the default.

@@ -3,6 +3,7 @@
 pub mod art;
 pub mod cats;
 pub mod hud;
+pub mod meshes;
 pub mod panel;
 pub mod party;
 pub mod scene;
@@ -10,7 +11,7 @@ pub mod settings;
 pub mod theme;
 pub mod world;
 
-use mod_api::*;
+use crate::sunrise::*;
 use settings::MOD_ID;
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
@@ -164,6 +165,7 @@ pub fn client_tick(host: &mut dyn ClientHost) {
         }
     }
     crate::engine::tick(&cfg.engine);
+    world::clear_tick(&*host);
     art::tick(host, &crate::engine::snap(cfg.engine.offset_ms));
     crate::engine::set_word_offset(cfg.word_offset);
     party::client_tick(host, cfg.engine.offset_ms);

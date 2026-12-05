@@ -5,7 +5,7 @@
 use super::settings::Cfg;
 use crate::engine::{Snap, Status};
 use crate::logic::style::{self, SCENE};
-use mod_api::*;
+use crate::sunrise::*;
 use std::ops::ControlFlow;
 use std::sync::Mutex;
 
@@ -96,7 +96,7 @@ fn rnd(seed: u64, k: u32) -> f64 {
 }
 
 fn styled(text: &str, rgb: u32) -> Text {
-    let mut st = mod_api::text::TextStyle::default();
+    let mut st = crate::sunrise::TextStyle::default();
     st.color = Some(format!("#{:06X}", rgb & 0xFF_FFFF));
     Text::literal(text).with_style(st)
 }
@@ -172,13 +172,12 @@ pub fn tick(host: &mut dyn ClientHost, cfg: &Cfg, snap: &Snap, sparkles: bool) {
 
 /// How far along the line to the anchor the label sits, and its size (blocks per font pixel). The text should look
 /// as big as a name tag World distance ÷ Size away (spec 07 "Size").
-#[cfg(not(any()))]
-fn placement(dist: f64, cfg: &Cfg) -> (f64, f64) {
+#[cfg(any())]
+fn placement_name_tags(dist: f64, cfg: &Cfg) -> (f64, f64) {
     // Name tags can't be scaled on this SDK (sunrise#6143): bring the label nearer instead.
     (dist.min((cfg.world_distance / cfg.text_size).clamp(1.5, 12.0)), PX)
 }
 
-#[cfg(any())]
 fn placement(dist: f64, cfg: &Cfg) -> (f64, f64) {
     // Scaled labels can sit at the anchor (up to 16 blocks) and still read at the chosen size.
     let keep = dist.min(16.0);
@@ -187,16 +186,16 @@ fn placement(dist: f64, cfg: &Cfg) -> (f64, f64) {
 
 fn tag_options(see_through: bool, alpha: u8, _px: f64) -> NameTagOptions {
     let o = NameTagOptions::new(see_through, false, 0xFF).with_faded_alpha(alpha).with_exact_light();
+    let o = o.with_scale(_px as f32);
     o
 }
 
 /// One Scene row with `WorldDrawContext::text` (sunrise#6173, behind `--cfg sunnylyrics_posed_text` until the pinned
 /// SDK has it): upright, facing the camera's yaw, `px` blocks per font pixel. The first `show` letters are drawn from
 /// the row's left edge; a soft glow sits behind, then the text with a dark outline, full bright.
-#[cfg(any())]
 #[allow(clippy::too_many_arguments)]
 fn posed_row(d: &mut dyn WorldDrawContext, at: [f64; 3], right: [f64; 3], back: [f64; 3], px: f64, row: &str, show: usize, colour: u32, a: f32, glow_level: u32) {
-    use mod_api::WorldTextOptions;
+    use crate::sunrise::WorldTextOptions;
     let s = px as f32;
     // Columns: text x → camera right, text y (down) → world down, text z → toward the camera.
     // That is a name tag's basis without the pitch, so the front (+z) always faces the camera: `right` comes from the
@@ -215,43 +214,57 @@ fn posed_row(d: &mut dyn WorldDrawContext, at: [f64; 3], right: [f64; 3], back: 
         1 => (0.6, 0.28),
         _ => (1.2, 0.42),
     };
+    // Each copy is drawn from a retained mesh made at full alpha and faded by the draw (`meshes`), so the row is laid
+    // out once per reveal step, not every frame; the old per-frame call stays as the fallback.
+    let key = |kind: &str, i: usize| format!("w{kind}{i}|{colour:x}|{glow_level}|{show}|{row}");
+    let draw = |d: &mut dyn WorldDrawContext, key: String, origin: [f64; 3], text: &Text, full: WorldTextOptions, fade: f32| {
+        if let Some(mesh) = super::meshes::get(&key, || text.clone(), || full) {
+            if d.draw_text_mesh(mesh, origin, pose, argb(0xFF_FFFF, fade)).is_ok() {
+                return;
+            }
+            super::meshes::forget(&key);
+        }
+        let mut o = full;
+        o.color = argb(o.color, (o.color >> 24) as f32 / 255.0 * fade);
+        if let Some(c) = o.outline {
+            o.outline = Some(argb(c, (c >> 24) as f32 / 255.0 * fade));
+        }
+        let _ = d.text(origin, pose, text, o);
+    };
     if glow_a > 0.0 {
         // One soft copy behind (no outline: that is nine quads a glyph), standing in for the four offset copies it once
         // took (the 0.1 ms frame budget); Strong adds a second, wider pair of copies.
-        let glow = argb(style::lighten(colour, 0.35), glow_a * a);
+        let glow = argb(style::lighten(colour, 0.35), glow_a);
         let behind = [at[0] + back[0] * 3.0, at[1] + back[1] * 3.0, at[2] + back[2] * 3.0];
         let o = WorldTextOptions::default().with_glowing().with_color(glow).with_at([left + whole.1 + spread, spread]);
-        let _ = d.text(behind, pose, &whole.0, o);
+        draw(d, key("g", 0), behind, &whole.0, o, a);
         crate::perf_count(1);
         if spread > 1.0 {
-            for off in [[-spread, -spread], [-spread, spread]] {
+            for (i, off) in [[-spread, -spread], [-spread, spread]].into_iter().enumerate() {
                 let o = WorldTextOptions::default().with_glowing().with_color(glow).with_at([left + whole.1 + off[0], off[1]]);
-                let _ = d.text(behind, pose, &whole.0, o);
+                draw(d, key("g", i + 1), behind, &whole.0, o, a);
             }
             crate::perf_count(2);
         }
     }
     // A faint copy that shows through blocks (as vanilla name tags have), so grass or a hill in front doesn't hide a
     // row (2026-11-28 sharp-text test). The glow and this copy are soft, so they take the row as one string (the game's
-    // own layout): 5 draws a row instead of 5 per glyph (the 0.1 ms frame budget). Only the sharp text below uses the
-    // mod's glyph layout.
-    let ghost = WorldTextOptions::default().with_see_through().with_color(argb(colour, 0.3 * a)).with_at([left + whole.1, 0.0]);
-    let _ = d.text(at, pose, &whole.0, ghost);
+    // own layout); only the sharp text below uses the mod's glyph layout.
+    let ghost = WorldTextOptions::default().with_see_through().with_color(argb(colour, 0.3)).with_at([left + whole.1, 0.0]);
+    draw(d, key("s", 0), at, &whole.0, ghost, a);
     crate::perf_count(1 + pieces.len() as u64);
-    for (text, px) in pieces {
+    for (i, (text, px)) in pieces.iter().enumerate() {
         let o = WorldTextOptions::default()
             .with_glowing()
-            .with_color(argb(colour, a))
-            .with_outline(argb(style::darken(colour, 0.18), 0.85 * a))
+            .with_color(argb(colour, 1.0))
+            .with_outline(argb(style::darken(colour, 0.18), 0.85))
             .with_at([left + px, 0.0]);
-        let _ = d.text(at, pose, text, o);
+        draw(d, key("m", i), at, text, o, a);
     }
 }
 
 /// A row's width, its pieces (the sharp text) and the revealed part as one string with its x (the soft copies).
-#[cfg(any())]
 type Pieces = (f32, Vec<(Text, f32)>, (Text, f32));
-#[cfg(any())]
 static PIECES: crate::logic::arabic::Memo<(String, usize), Pieces> = crate::logic::arabic::Memo::new(256);
 
 /// A row's width and its pieces to draw, each with its x offset from the row's left edge, for the first `show` chars.
@@ -259,7 +272,6 @@ static PIECES: crate::logic::arabic::Memo<(String, usize), Pieces> = crate::logi
 /// (Arabic script, Indic, Thai: `logic::arabic::laid_out`) show the glyphs reached so far in place, so an Arabic row
 /// grows from the right. Others are one piece, the revealed prefix, at the left edge (the right one for other
 /// right-to-left text). Memoized per row and reveal step.
-#[cfg(any())]
 fn row_pieces(d: &dyn WorldDrawContext, row: &str, show: usize) -> std::sync::Arc<Pieces> {
     PIECES.get(&(row.to_string(), show), || {
         let show = style::clusters(row).iter().map(|c| c.1).find(|&e| e >= show).unwrap_or(show);
@@ -271,7 +283,7 @@ fn row_pieces(d: &dyn WorldDrawContext, row: &str, show: usize) -> std::sync::Ar
             (text, left)
         };
         let in_font = |k: String| {
-            let mut st = mod_api::text::TextStyle::default();
+            let mut st = crate::sunrise::TextStyle::default();
             st.font = Some(crate::logic::arabic::KERN_FONT.to_string());
             Text::literal(k).with_style(st)
         };
@@ -403,7 +415,8 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
     let follow_at = if cfg.follow {
         let target = view.camera.yaw;
         let y = match s.follow_yaw {
-            Some(y) => y + (((target - y + 540.0).rem_euclid(360.0)) - 180.0) * 0.12,
+            // Eased by time, not by frame, so it keeps up at any frame rate (2026-12-05: it fell behind in fast flight).
+            Some(y) => y + (((target - y + 540.0).rem_euclid(360.0)) - 180.0) * super::world::ease_k(dt, super::world::FOLLOW_TAU_MS),
             None => target,
         };
         s.follow_yaw = Some(y);
@@ -445,6 +458,10 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
             }
             let y = l_at[1] - rise + (n - 1 - r) as f64 * ROW_GAP * l.px / PX;
             // Posed world text (sunrise#6173): one scaled, outlined draw per row, left edge kept while it grows.
+            {
+                posed_row(d, [l_at[0], y, l_at[2]], right, l.back, l.px, row, show, l.colour, a, glow_level);
+                continue;
+            }
             // Keep the row's left edge while it grows (needs the font widths).
             let (text, shift) = match super::hud::known_widths(row) {
                 Some(w) => {

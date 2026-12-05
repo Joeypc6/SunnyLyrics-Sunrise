@@ -5,7 +5,7 @@ use super::settings::MOD_ID;
 use super::tr;
 use crate::engine;
 use crate::logic::party::{self, Server, ToClient, ToServer};
-use mod_api::*;
+use crate::sunrise::*;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
