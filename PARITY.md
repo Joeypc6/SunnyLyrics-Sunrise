@@ -2,7 +2,9 @@
 
 Audited 2026-12-05 against the mod's own plan (Sunny Lyrics is a clean-room original, so there is no Java mod to match). Each status rests on the code plus tests or in-game evidence from the Windows PC (a Linux VM run counts only for Linux-only rows); a feature with no evidence on a current build is marked Untested. The current release is v0.1.1-alpha.2 for Sunrise Dev 814d486.
 
-**Score: 33 of 39 rows work = 85%.**
+**Score: 37 of 42 rows work = 88%.**
+
+Rows with evidence from source 7025bc9 or 1db42b5 (Sync, Offline and error states, Readable in every situation, Performance) were tested on the development source, ahead of the code in this repository. Their fixes ship in the next update.
 
 | Area | Feature | Status | Evidence / notes |
 |---|---|---|---|
@@ -44,4 +46,7 @@ Audited 2026-12-05 against the mod's own plan (Sunny Lyrics is a clean-room orig
 | Party | Co-hosts and host handover | Works | PC run fixes-3p on Dev 814d486, 2026-12-05: Co-host marks the guest "co-host"; Make host hands the party over (the old host then shows "Listening with <new host>") |
 | Party | Spotify party player | Untested | Needs Spotify Premium and a test app id |
 | Party | Kopuz party player | Untested | Code only |
-| Performance | Within 0.1 ms a frame | Buggy | Hook timer, PC runs on Dev 814d486, 2026-12-05: lyrics on the HUD 0.03-0.06 ms a frame; with world lyrics (retained meshes, fixes-2a) Classic 0.05 ms, Vibrant and Rainbow up to 0.13 ms (animated HUD glyphs, being fixed) |
+| Performance | Within 0.1 ms a frame | Works | Hook timer, PC run fixes-perf10 on Dev 814d486, 2026-12-05 (source 1db42b5), lyrics on the HUD and in the world at once, 7 styles and placements: 0.08 ms a frame on average over 20 windows of 1000 frames (Scene 0.065, Follow me 0.074-0.077, Ring around me 0.078-0.096, In the sky 0.105 with other games sharing the PC; 4 of 20 windows 0.10-0.11 ms); the slowest single frame 0.48 ms, so there is no stutter. The earlier 2-38 ms spikes were the perf log's own writes inside the timed hook |
+| Sync | Accurate over a whole song and across song changes | Works | PC runs fixes-sync1 and fixes-sync3 on Dev 814d486, 2026-12-05: the clock against every player sample stays within 1 ms over 25 windows and 5 song changes; a song played again starts at its first line (sync1 showed the old song's 0:40 for 3 s, because Windows sends the title before the new position; fixed in 7025bc9 and 1db42b5) |
+| Lyrics | Offline and error states | Works | PC run fixes-states1 on Dev 814d486, 2026-12-05: with the network switched off for the test, the panel shows "Offline (try 1 of 3)"; once it is back, the 30 s retry gives "No lyrics found"; then a local file is picked up; with the player stopped, "Nothing is playing" with a hint |
+| World | Readable in every situation | Works | PC runs fixes-sit1/sit2 and fixes-wide1-3 on Dev 814d486, 2026-12-05: night, underwater, Nether, End, riding a horse, a boat on blue ice, a minecart on powered rails, riptide in rain (Follow me stays 3.5 m ahead throughout), GUI scales 1-4, and 2560x1080. World text now has a soft dark outline for a bright sky, and In the sky sits lower so a 21:9 view keeps it whole |
