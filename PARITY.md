@@ -2,21 +2,21 @@
 
 Audited 2026-12-05 against the mod's own plan (Sunny Lyrics is a clean-room original, so there is no Java mod to match). Each status rests on the code plus tests or in-game evidence from the Windows PC (runs on the Linux VM never count); a feature with no evidence on a current build is marked Untested. The current release is v0.1.1-alpha.2 for Sunrise Dev 814d486.
 
-**Score: 22 of 34 rows work = 65%.**
+**Score: 26 of 34 rows work = 76%.**
 
 | Area | Feature | Status | Evidence / notes |
 |---|---|---|---|
 | Source | Windows song detection (system media controls) | Works | In game on Dev 814d486 with a media fixture, 2026-12-03 |
 | Source | Spotify desktop app | Works | In game with real Spotify songs, 2026-11-28/29 |
 | Source | Browsers and other players | Untested | A silent page in Edge registered no media session in testing; no real browser check |
-| Source | Linux song detection (`playerctl`) | Untested | Code only |
+| Source | Linux song detection (`playerctl`) | Untested | Linux-only; needs a real Linux desktop, not the VM |
 | Source | macOS song detection | Missing | Not built |
 | Source | Kopuz (song and its own lyrics) | Untested | Code only |
 | Lyrics | LRCLIB lookup | Works | In game, many languages |
 | Lyrics | Free-text search and accent-free retry | Works | Unit tests; Turkish song found in game |
 | Lyrics | Your own `.lrc` files | Works | In game on Dev 814d486, 2026-12-03; again in PC run fixes-1 on Dev 814d486, source 327c7fd, 2026-12-05 ("Local file" on the panel) |
 | Lyrics | "No lyrics found" message | Works | In game, 2026-11-28 |
-| Lyrics | Online lookups off (local files only) | Untested | Code only |
+| Lyrics | Online lookups off (local files only) | Works | PC run fixes-3o on Dev 814d486, 2026-12-05 (source 327c7fd): Fetch online set Off on the Sync tab, the local file removed, Reload files: the panel says "Online lookups are off" and the HUD "No local lyrics (online lookups are off)"; the file back, its lyrics return |
 | HUD | Ribbon layout | Works | In game on Dev 814d486 |
 | HUD | Card layout | Works | In game, 2026-11-27/29 |
 | HUD | Compact layout | Works | PC run fixes-1 on Dev 814d486, source 327c7fd, 2026-12-05 (shot 04-compact) |
@@ -24,19 +24,19 @@ Audited 2026-12-05 against the mod's own plan (Sunny Lyrics is a clean-room orig
 | HUD | Karaoke styles (Classic, Vibrant, Rainbow, Album colours) | Works | In game, 2026-11-27/28 |
 | HUD | Now-playing card with album cover | Works | PC run fixes-1 on Dev 814d486, source 327c7fd, 2026-12-05: the Windows media fixture's cover shows on the card (shot 03-card) |
 | Scripts | Arabic, Persian, Urdu (joined, right to left) | Works | In game, 2026-11-29 |
-| Scripts | Hindi, other Indic scripts, Thai | Buggy | Lyric lines are right; marks in the card's song title are spaced apart (fixed in development, not released) |
+| Scripts | Hindi, other Indic scripts, Thai | Buggy | PC runs fixes-2b and fixes-3h on Dev 814d486, 2026-12-05: Thai title and lines are right; Hindi still shows gaps after the vowel signs ा and ि in titles and lines (being fixed) |
 | Scripts | Chinese, Japanese, Korean wrapping | Works | In game, 2026-11-28 |
 | World | Scene style (lyrics floating in the world) | Works | In game on Dev 814d486 |
-| World | Other world styles and Follow me | Works | In game, 2026-11-27 |
+| World | Other world styles and Follow me | Works | In game, 2026-11-27; Classic, Vibrant and Rainbow again in PC run fixes-2a on Dev 814d486, 2026-12-05 (drawn from retained meshes, source 4b79ed0) |
 | Panel | Lyrics panel: now playing, seek, play/pause | Works | In game on Dev 814d486 |
 | Panel | Line and word timing offsets | Works | In game, 2026-11-27 |
 | Panel | Settings pages and colour picker | Works | In game on Dev 814d486 |
 | Panel | Animated cats (actions, coats, walks, tail heart, click) | Works | PC run fixes-1 on Dev 814d486, source 327c7fd, 2026-12-05: at GUI scale 4 both cats walk, the right one walks over, they sit back to back under the heart and go home (shots 07-cats-01..30); click reaction checked earlier. Fixed in development, not released |
 | Game | Quiets Minecraft's music while a song plays | Works | In game, 2026-11-28 |
-| Game | W guide page (GuideME) | Untested | Launcher 1.3.11 rejected the GuideME package in combined builds |
+| Game | W guide page (GuideME) | Works | PC run fixes-3g on Dev 814d486, 2026-12-05: GuideME Home lists Sunny Lyrics and `/guideme sunnylyrics` opens its page. GuideME 0.1.6 was built without its optional JEI line for the test, as Launcher 1.3.11 rejects native builds linking built-in JEI ([sunrise-launcher#729](https://github.com/sunrise-org/sunrise-launcher/issues/729)) |
 | Game | Translations (8 languages) | Works | Asset pre-check, 215 keys |
-| Party | Listening party over LAN or a server (join, sync) | Untested | Worked on older builds (2026-11-27); not checked on Dev 814d486 |
-| Party | Co-hosts and host handover | Untested | Worked on older builds; not checked on Dev 814d486 |
+| Party | Listening party over LAN or a server (join, sync) | Works | PC run fixes-3p on Dev 814d486, 2026-12-05, two clients over LAN: the host starts a party, the guest sees it in Parties, joins, and its panel follows the host's song and position ("Party: <host>"). A guest finds lyrics itself, so a song only the host has a local file for shows "No lyrics found" for the guest |
+| Party | Co-hosts and host handover | Works | PC run fixes-3p on Dev 814d486, 2026-12-05: Co-host marks the guest "co-host"; Make host hands the party over (the old host then shows "Listening with <new host>") |
 | Party | Spotify party player | Untested | Needs Spotify Premium and a test app id |
 | Party | Kopuz party player | Untested | Code only |
-| Performance | Within 0.1 ms a frame | Buggy | PC run fixes-1 on Dev 814d486, source 327c7fd, 2026-12-05, hook timer: lyrics on the HUD cost 0.03-0.06 ms a frame (within budget); lyrics in the world add 0.08-0.19 ms a frame (over budget) |
+| Performance | Within 0.1 ms a frame | Buggy | Hook timer, PC runs on Dev 814d486, 2026-12-05: lyrics on the HUD 0.03-0.06 ms a frame; with world lyrics (retained meshes, fixes-2a) Classic 0.05 ms, Vibrant and Rainbow up to 0.13 ms (animated HUD glyphs, being fixed) |
