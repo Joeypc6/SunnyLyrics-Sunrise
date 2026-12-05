@@ -62,9 +62,26 @@ fn laid(d: &dyn DrawContext, text: &str) -> std::sync::Arc<Laid> {
 /// first (2026-11-28 user test: "gaps between letters"). Others go to the font as one string.
 pub fn draw_line(d: &mut dyn DrawContext, text: &str, at: [f32; 2], scale: f32, argb: u32, shadow: bool) {
     let l = laid(&*d, text);
+    let ops = [mod_api::client::hud_layout::PoseOp::Translate(at[0], at[1]), mod_api::client::hud_layout::PoseOp::Scale(scale, scale)];
+    // A line drawn as one string (in the kerning font, or plain) is drawn from its retained mesh, made once.
+    if l.2.is_some() || l.1.is_none() {
+        let key = format!("g{}{}", u8::from(shadow), text);
+        let one = l.2.clone();
+        let mesh = super::meshes::get(&key, || one.unwrap_or_else(|| Text::literal(text)), || {
+            let o = WorldTextOptions::default();
+            if shadow { o.with_shadow() } else { o }
+        });
+        if let Some(mesh) = mesh {
+            let drawn = d.draw_gui(&mut |c: &mut dyn GuiCanvas| c.scope(&ops, None, &mut |c: &mut dyn GuiCanvas| c.draw_text_mesh(mesh, argb)));
+            if drawn.is_ok() {
+                crate::perf_count(1);
+                return;
+            }
+            super::meshes::forget(&key);
+        }
+    }
     // One draw for the whole line in the kerning font, scaled about its top left.
     if let Some(t) = &l.2 {
-        let ops = [mod_api::client::hud_layout::PoseOp::Translate(at[0], at[1]), mod_api::client::hud_layout::PoseOp::Scale(scale, scale)];
         let drawn = d.draw_gui(&mut |c: &mut dyn GuiCanvas| c.scope(&ops, None, &mut |c: &mut dyn GuiCanvas| c.text(t, [0.0, 0.0], argb, shadow)));
         if drawn.is_ok() {
             crate::perf_count(1);
@@ -588,7 +605,7 @@ pub fn draw_corner(host: &dyn ClientHost, d: &mut dyn DrawContext, cfg: &Cfg, sn
     let text_x = x + TOAST_H;
     let text_w = TOAST_W - TOAST_H - 6.0;
     let title = ellipsize(&*d, &song.title, 1.0, text_w);
-    d.text_scaled(&title, [text_x, y + 6.0], 1.0, argb(theme::TEXT, a), true);
+    draw_line(d, &title, [text_x, y + 6.0], 1.0, argb(theme::TEXT, a), true);
     let time = if song.duration_ms > 0 { format!("{} / {}", mmss(snap.position), mmss(song.duration_ms)) } else { mmss(snap.position) };
     let time = if snap.playing { time } else { format!("❚❚ {time}") };
     let tw = d.text_width(&time) * 0.75;
@@ -597,8 +614,8 @@ pub fn draw_corner(host: &dyn ClientHost, d: &mut dyn DrawContext, cfg: &Cfg, sn
         _ => song.artist.clone(),
     };
     let artist = ellipsize(&*d, &by, 0.75, text_w);
-    d.text_scaled(&artist, [text_x, y + 17.0], 0.75, argb(theme::TEXT2, a), false);
-    d.text_scaled(&time, [x + TOAST_W - 6.0 - tw, y + 26.0], 0.75, argb(theme::MUTED, a), false);
+    draw_line(d, &artist, [text_x, y + 17.0], 0.75, argb(theme::TEXT2, a), false);
+    draw_line(d, &time, [x + TOAST_W - 6.0 - tw, y + 26.0], 0.75, argb(theme::MUTED, a), false);
     let secs = snap.position as f32 / 1000.0;
     equaliser(d, text_x, y + 32.0, 6.0, snap.playing, secs, theme::ACCENT_HI, a);
     if let Some(f) = progress(snap) {
@@ -653,9 +670,9 @@ fn draw_card(d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap) {
     }
     let tw = w - 32.0 - 24.0;
     let title = ellipsize(&*d, &song.title, 1.0, tw);
-    d.text_scaled(&title, [x + 31.0, y + 7.0], 1.0, argb(0xFFFFFF, dim), true);
+    draw_line(d, &title, [x + 31.0, y + 7.0], 1.0, argb(0xFFFFFF, dim), true);
     let artist = ellipsize(&*d, &song.artist, 0.75, tw);
-    d.text_scaled(&artist, [x + 31.0, y + 18.0], 0.75, argb(0xB8B8C4, dim), false);
+    draw_line(d, &artist, [x + 31.0, y + 18.0], 0.75, argb(0xB8B8C4, dim), false);
     let secs = snap.lyric_time as f32 / 1000.0;
     equaliser(d, x + w - 20.0, y + 24.0, 14.0, snap.playing, secs, pal[0], dim);
     if !rows.is_empty() {

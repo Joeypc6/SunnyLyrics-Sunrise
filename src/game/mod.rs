@@ -3,6 +3,7 @@
 pub mod art;
 pub mod cats;
 pub mod hud;
+pub mod meshes;
 pub mod panel;
 pub mod party;
 pub mod scene;

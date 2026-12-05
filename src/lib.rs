@@ -68,6 +68,7 @@ mod perf {
 
 impl Mod {
     fn gui(host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
+        game::meshes::prepare(host);
         let (cfg, snap) = snap(host);
         // The now-playing card shows even with the lyrics hidden.
         game::hud::draw_corner(host, event.draw, &cfg, &snap);
@@ -78,6 +79,7 @@ impl Mod {
     }
 
     fn world(host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {
+        game::meshes::prepare(host);
         game::world::track_camera(event.view);
         let (cfg, snap) = snap(host);
         let shown = game::visible() && !(cfg.hide_paused && game::idle(&snap));
