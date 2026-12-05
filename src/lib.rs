@@ -44,6 +44,9 @@ mod perf {
     /// Text draws issued since the last log line.
     pub static DRAWS: AtomicU64 = AtomicU64::new(0);
     static LOGGED: AtomicBool = AtomicBool::new(false);
+    /// Diagnostic lines from inside the timed hooks, written with the perf line after its timer stops: a write to
+    /// stderr can take milliseconds and showed up as hook spikes.
+    pub static LINES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     /// Seconds since START at the last log line.
     static LAST: AtomicU64 = AtomicU64::new(0);
@@ -99,6 +102,20 @@ mod perf {
                 t.0
             );
             let _ = (g.1, w.1, t.1);
+            let sy = &crate::engine::SYNC;
+            let (k, mx, sum, seeks) = (sy[0].swap(0, Relaxed), sy[1].swap(0, Relaxed), sy[2].swap(0, Relaxed), sy[3].swap(0, Relaxed));
+            eprintln!("sunnylyrics sync: {k} samples, error max {mx} ms, mean {} ms, {seeks} seeks", sum.checked_div(k).unwrap_or(0));
+            let m = &crate::game::meshes::MADE;
+            eprintln!(
+                "sunnylyrics meshes: made {}, destroyed {}, slowest prepare_text {:.0} us, slowest prepare {:.0} us",
+                m.swap(0, Relaxed),
+                crate::game::meshes::DESTROYED.swap(0, Relaxed),
+                crate::game::meshes::MAKE_MAX.swap(0, Relaxed) as f64 / 1000.0,
+                crate::game::meshes::PREPARE_MAX.swap(0, Relaxed) as f64 / 1000.0
+            );
+            for line in std::mem::take(&mut *LINES.lock().unwrap_or_else(|e| e.into_inner())) {
+                eprintln!("{line}");
+            }
             LOGGED.store(false, Relaxed);
         }
         r
@@ -140,6 +157,14 @@ pub(crate) fn perf_probe_widths(width: impl Fn(&str) -> f32) {
     }
     for g in ["\u{092C}", "\u{093E}", "\u{093F}", "\u{0930}", "\u{094D}", "\u{0E01}", "\u{0E34}", "\u{092C}\u{093E}"] {
         eprintln!("sunnylyrics probe: {:?} game {} table {:?}", g, width(g), crate::logic::arabic::metrics(g));
+    }
+}
+
+/// Queue a `SUNNYLYRICS_PERF` diagnostic line for the next perf log (kept to 200 lines).
+pub(crate) fn perf_line(line: String) {
+    let mut l = perf::LINES.lock().unwrap_or_else(|e| e.into_inner());
+    if l.len() < 200 {
+        l.push(line);
     }
 }
 

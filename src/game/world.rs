@@ -21,7 +21,9 @@ pub const FOLLOW_TAU_MS: f32 = 90.0;
 /// In the sky: size (times a name tag's), how far ahead and how high, and how slowly it turns after the view.
 const SKY_SCALE: f64 = 20.0;
 const SKY_AHEAD: f64 = 36.0;
-const SKY_UP: f64 = 16.0;
+// 12 m up at 36 m ahead: about 18° over the horizon, so a big (20×) two-row line stays under the top of a level view
+// (the vertical field of view is the same at 21:9; 16 m clipped its top row in the 2560×1080 shot).
+const SKY_UP: f64 = 12.0;
 const SKY_TAU_MS: f32 = 700.0;
 /// Ring around me: the angle between neighbouring lines, and how fast they swing to their places.
 const RING_STEP: f32 = 65.0;
@@ -157,15 +159,8 @@ fn mesh_tag(d: &mut dyn WorldDrawContext, at: [f64; 3], right: [f64; 3], scale: 
     // A single glyph (the animated styles draw lines glyph by glyph): the glyph cache, with no key string to build.
     let mut it = text.chars();
     if let (Some(c), None, false, false) = (it.next(), it.next(), centre, backdrop) {
-        use super::meshes::Glyph;
-        let k = (c, if see_through { Glyph::WorldSeeThrough } else { Glyph::World });
-        let Some(mesh) = super::meshes::glyphs(&[k])[0] else { return false };
-        crate::perf_count(1);
-        if d.draw_text_mesh(mesh, origin, pose, argb).is_ok() {
-            return true;
-        }
-        super::meshes::forget_glyph(k);
-        return false;
+        let k = glyph_key(c, see_through);
+        return glyph_tag(d, super::meshes::glyphs(&[k])[0], k, at, right, scale, argb);
     }
     let key = format!("n{}{}{}|{text}", centre as u8, see_through as u8, backdrop as u8);
     let width = |d: &dyn WorldDrawContext| if centre { d.text_width(&Text::literal(text)) } else { 0.0 };
@@ -173,6 +168,7 @@ fn mesh_tag(d: &mut dyn WorldDrawContext, at: [f64; 3], right: [f64; 3], scale: 
         let mut o = crate::sunrise::WorldTextOptions::default().with_glowing().with_at([-width(&*d) / 2.0, 0.0]);
         o.see_through = see_through;
         o.background = if backdrop { 0x3F00_0000 } else { 0 };
+        o.outline = if backdrop { None } else { Some(super::meshes::WORLD_OUTLINE) };
         o
     };
     let Some(mesh) = super::meshes::get(&key, || Text::literal(text), options) else { return false };
@@ -181,6 +177,26 @@ fn mesh_tag(d: &mut dyn WorldDrawContext, at: [f64; 3], right: [f64; 3], scale: 
         return true;
     }
     super::meshes::forget(&key);
+    false
+}
+
+fn glyph_key(c: char, see_through: bool) -> (char, super::meshes::Glyph) {
+    use super::meshes::Glyph;
+    (c, if see_through { Glyph::WorldSeeThrough } else { Glyph::World })
+}
+
+/// One glyph from its cached mesh (looked up for the whole row at once), its left end at `at`. False when the mesh is
+/// not made yet.
+fn glyph_tag(d: &mut dyn WorldDrawContext, mesh: Option<crate::sunrise::TextMeshRef>, k: (char, super::meshes::Glyph), at: [f64; 3], right: [f64; 3], scale: f64, argb: u32) -> bool {
+    let Some(mesh) = mesh else { return false };
+    let s = 0.025 * scale as f32;
+    let (rx, rz) = (right[0] as f32, right[2] as f32);
+    let pose = [rx * s, 0.0, -rz * s, 0.0, 0.0, -s, 0.0, 0.0, rz * s, 0.0, rx * s, 0.0];
+    crate::perf_count(1);
+    if d.draw_text_mesh(mesh, [at[0], at[1] + 0.5 * scale, at[2]], pose, argb).is_ok() {
+        return true;
+    }
+    super::meshes::forget_glyph(k);
     false
 }
 
@@ -247,7 +263,7 @@ fn why(slot: usize, now: i64) {
     let at = WHY_AT.load(Relaxed);
     if slot == 0 && now - at >= 2000 && WHY_AT.compare_exchange(at, now, Relaxed, Relaxed).is_ok() && at != 0 {
         let n: Vec<u64> = WHY.iter().map(|c| c.swap(0, Relaxed)).collect();
-        eprintln!("sunnylyrics world: {} draws; empty: {} hidden, {} HUD only, {} no lyrics, {} no line (song time then {} ms)", n[0], n[1], n[2], n[3], n[4], WHY_T.swap(i64::MIN, Relaxed));
+        crate::perf_line(format!("sunnylyrics world: {} draws; empty: {} hidden, {} HUD only, {} no lyrics, {} no line (song time then {} ms)", n[0], n[1], n[2], n[3], n[4], WHY_T.swap(i64::MIN, Relaxed)));
     }
 }
 
@@ -273,7 +289,7 @@ fn follow_probe(eye: [f64; 3], at: [f64; 3], yaw: f32, pitch: f32, now: i64) {
         use std::sync::atomic::Ordering::Relaxed;
         let m = &super::meshes::MISSES;
         let (miss, derr, perr) = (m.swap(0, Relaxed), super::meshes::DRAW_ERRORS.swap(0, Relaxed), super::meshes::PREP_ERRORS.load(Relaxed));
-        eprintln!("sunnylyrics follow: top speed {:.1} m/s, distance {:.2}..{:.2} m, off view {:.1}..{:.1} deg, mesh misses {miss}, draw errors {derr}, prepare errors {perr}", p.speed, p.dist.0, p.dist.1, p.off.0, p.off.1);
+        crate::perf_line(format!("sunnylyrics follow: top speed {:.1} m/s, distance {:.2}..{:.2} m, off view {:.1}..{:.1} deg, mesh misses {miss}, draw errors {derr}, prepare errors {perr}", p.speed, p.dist.0, p.dist.1, p.off.0, p.off.1));
         *p = Probe { since: now, last: p.last, speed: 0.0, dist: (f64::MAX, 0.0), off: (f64::MAX, 0.0) };
     }
 }
@@ -492,6 +508,8 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
                     let side = if crate::logic::style::rtl(row) { -1.0 } else { 1.0 };
                     let whole = crate::logic::style::whole_row(row);
                     let tilt = 0.03 * (secs * tau / 7.0).sin();
+                    // Every glyph mesh of the row under one cache lock.
+                    let row_meshes = if whole || side < 0.0 { Vec::new() } else { super::meshes::glyphs(&row_chars.iter().map(|&c| glyph_key(c, st)).collect::<Vec<_>>()) };
                     for (k, &(s0, s1)) in spans.iter().enumerate() {
                         let before: f32 = widths[..s0].iter().sum();
                         let ww: f32 = widths[s0..s1].iter().sum();
@@ -508,12 +526,12 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
                         } else {
                             let mut x = -(ww as f64) / 2.0;
                             for j in s0..s1 {
-                                let (c, w) = (row_chars[j].to_string(), widths[j] as f64);
+                                let w = widths[j] as f64;
                                 let g = [at[0] + right[0] * x * 0.025 * sc, at[1], at[2] + right[2] * x * 0.025 * sc];
-                                if !mesh_tag(d, g, right, sc, &c, false, st, false, argb(colour_of(j), alpha)) && small {
+                                if !glyph_tag(d, row_meshes[j], glyph_key(row_chars[j], st), g, right, sc, argb(colour_of(j), alpha)) && small {
                                     // Not made yet: this glyph as a name tag, centred where its mesh will be.
                                     let mid = [g[0] + right[0] * w * 0.0125, g[1], g[2] + right[2] * w * 0.0125];
-                                    let _ = d.name_tag(mid, &styled(&c, colour_of(j)), opts);
+                                    let _ = d.name_tag(mid, &styled(&row_chars[j].to_string(), colour_of(j)), opts);
                                 }
                                 x += w;
                             }

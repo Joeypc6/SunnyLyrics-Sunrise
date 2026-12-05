@@ -48,11 +48,16 @@ impl Glyph {
                 let mut o = o.with_glowing().with_at([0.0, 0.0]);
                 o.see_through = self == Glyph::WorldSeeThrough;
                 o.background = 0;
+                o.outline = Some(WORLD_OUTLINE);
                 o
             }
         }
     }
 }
+
+/// World lyrics carry a soft dark ring (the glowing-sign outline), so a bright sky, snow or sand never washes out
+/// the light glyphs (PC shots 2026-12-05: yellow on a noon sky). Same mesh, no extra draw.
+pub const WORLD_OUTLINE: u32 = 0x8C00_0000;
 
 /// The meshes for `glyphs` (one lock for the lot); a missing one is queued and comes back `None`.
 pub fn glyphs(keys: &[(char, Glyph)]) -> Vec<Option<TextMeshRef>> {
@@ -98,6 +103,12 @@ const MAKE_PER_CALL: usize = 12;
 pub static MISSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static DRAW_ERRORS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 pub static PREP_ERRORS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Under `SUNNYLYRICS_PERF`: meshes made, the slowest `prepare_text` and the slowest `prepare` call (ns), and meshes
+/// destroyed, since the last perf line.
+pub static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static MAKE_MAX: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static PREPARE_MAX: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static DESTROYED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub fn get(key: &str, text: impl FnOnce() -> Text, options: impl FnOnce() -> WorldTextOptions) -> Option<TextMeshRef> {
     let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -141,6 +152,8 @@ fn parse_glyph_key(k: &str) -> Option<(char, Glyph)> {
 
 /// Once per render hook, outside any GUI drawing group: make the queued meshes and destroy the ones not drawn lately.
 pub fn prepare(host: &dyn ClientHost) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let t0 = crate::perf_on().then(std::time::Instant::now);
     let (want, old) = {
         let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
         let c = g.get_or_insert_with(Cache::default);
@@ -157,10 +170,21 @@ pub fn prepare(host: &dyn ClientHost) {
         old.extend(stale_g.iter().filter_map(|k| c.glyphs.remove(k)).map(|e| e.mesh));
         (want, old)
     };
+    if t0.is_some() {
+        DESTROYED.fetch_add(old.len() as u64, Relaxed);
+    }
     for mesh in old {
         let _ = mesh.destroy(host);
     }
-    let made: Vec<(String, TextMeshRef)> = want.into_iter().filter_map(|(k, t, o)| match host.prepare_text(&t, o) {
+    let made: Vec<(String, TextMeshRef)> = want.into_iter().filter_map(|(k, t, o)| match {
+            let t1 = t0.map(|_| std::time::Instant::now());
+            let r = host.prepare_text(&t, o);
+            if let Some(t1) = t1 {
+                MADE.fetch_add(1, Relaxed);
+                MAKE_MAX.fetch_max(t1.elapsed().as_nanos() as u64, Relaxed);
+            }
+            r
+        } {
             Ok(m) => Some((k, m)),
             Err(e) => {
                 if PREP_ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 5 && crate::perf_on() {
@@ -170,6 +194,9 @@ pub fn prepare(host: &dyn ClientHost) {
             }
         })
         .collect();
+    if let Some(t0) = t0 {
+        PREPARE_MAX.fetch_max(t0.elapsed().as_nanos() as u64, Relaxed);
+    }
     if made.is_empty() {
         return;
     }

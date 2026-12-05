@@ -80,6 +80,14 @@ pub struct Response {
 
 /// Send `req`, giving up after `timeout`. Blocking; call from a worker thread.
 pub fn request(req: Request, timeout: Duration) -> Result<Response, String> {
+    // Test switch (only with SUNNYLYRICS_PERF): while the file SUNNYLYRICS_TEST_OFFLINE names exists, every request
+    // fails as if the network were down, so a scripted run can check the offline and back-online states.
+    if crate::perf_on()
+        && let Some(p) = std::env::var_os("SUNNYLYRICS_TEST_OFFLINE")
+        && std::path::Path::new(&p).exists()
+    {
+        return Err("offline (test switch)".into());
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     // The request runs on its own thread so a stuck connection can't hold the caller past the timeout.
     let _ = std::thread::Builder::new().name("sunnylyrics-http".into()).spawn(move || {

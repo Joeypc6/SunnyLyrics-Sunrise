@@ -125,6 +125,10 @@ struct Engine {
     lookup_gen: u64,
     in_flight: bool,
     offline_at: i64,
+    /// The last timeline read (position, as-of time), and while a song change waits for its own timeline, the
+    /// previous song's one it must not take.
+    timeline: Option<(i64, i64)>,
+    stale_timeline: Option<(i64, i64)>,
 }
 
 static ENGINE: Mutex<Option<Engine>> = Mutex::new(None);
@@ -157,6 +161,8 @@ fn with<R>(f: impl FnOnce(&mut Engine) -> R) -> R {
         lookup_gen: 0,
         in_flight: false,
         offline_at: 0,
+        timeline: None,
+        stale_timeline: None,
     });
     f(e)
 }
@@ -211,6 +217,8 @@ pub fn tick(cfg: &EngineCfg) {
                     e.status = Status::NoSong(err);
                     e.entry = None;
                     e.clock.reset();
+                    e.timeline = None;
+                    e.stale_timeline = None;
                 }
                 Ok(np) => {
                     let song = song_of(&np);
@@ -229,8 +237,29 @@ pub fn tick(cfg: &EngineCfg) {
                         // Same song: the duration may arrive late.
                         s.duration_ms = np.duration_ms;
                     }
-                    let sample = Sample { position_ms: np.position_ms, sampled_at: np.sampled_at, playing: np.playing, rate: np.rate, duration_ms: np.duration_ms };
-                    if e.clock.update(&sample, now) == Update::Seek && !changed {
+                    let mut sample = Sample { position_ms: np.position_ms, sampled_at: np.sampled_at, playing: np.playing, rate: np.rate, duration_ms: np.duration_ms };
+                    let timeline = (np.position_ms, np.sampled_at);
+                    // The title can change before the player pushes the new song's timeline (Windows sends them
+                    // apart): the same position and as-of time as before the change is the old song's. Until it
+                    // moves, the new song runs from 0:00 at the change.
+                    if changed {
+                        e.stale_timeline = e.timeline.filter(|&t| t == timeline);
+                    } else if e.stale_timeline.is_some_and(|t| t != timeline) {
+                        e.stale_timeline = None;
+                    }
+                    e.timeline = Some(timeline);
+                    if e.stale_timeline.is_some() {
+                        sample.position_ms = 0;
+                        sample.sampled_at = e.song_since;
+                    }
+                    if crate::perf_on() && !changed {
+                        sync_probe(sample.predict(now) - e.clock.position(now));
+                    }
+                    let upd = e.clock.update(&sample, now);
+                    if crate::perf_on() && upd == Update::Seek {
+                        SYNC[3].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    if upd == Update::Seek && !changed {
                         e.epoch += 1;
                     }
                 }
@@ -551,6 +580,21 @@ pub struct Snap {
     pub palette: Option<[u32; 3]>,
     /// Its cover (`platform::ART_SIZE` square, RGBA), if known.
     pub art: Option<Arc<Vec<u8>>>,
+}
+
+/// Under `SUNNYLYRICS_PERF`: per perf line, the player samples compared, the largest and the summed |error| (ms)
+/// between a fresh sample and the shown clock, and the seeks (a jump the clock took, e.g. the song looping).
+pub static SYNC: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
+
+fn sync_probe(diff: i64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let a = diff.unsigned_abs();
+    // A loop or seek is counted apart; only errors under the seek threshold measure drift.
+    if a < crate::logic::clock::SEEK_MS as u64 {
+        SYNC[0].fetch_add(1, Relaxed);
+        SYNC[1].fetch_max(a, Relaxed);
+        SYNC[2].fetch_add(a, Relaxed);
+    }
 }
 
 pub fn snap(offset_ms: i64) -> Snap {
