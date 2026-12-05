@@ -113,6 +113,11 @@ pub(crate) fn perf_probe_widths(width: impl Fn(&str) -> f32) {
     }
 }
 
+/// Whether `SUNNYLYRICS_PERF` timing is on.
+pub(crate) fn perf_on() -> bool {
+    perf::on()
+}
+
 pub(crate) fn perf_count(n: u64) {
     if perf::on() {
         perf::DRAWS.fetch_add(n, std::sync::atomic::Ordering::Relaxed);

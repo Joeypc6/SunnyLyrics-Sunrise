@@ -304,6 +304,7 @@ pub fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, cfg: &Cfg, snap: &Sn
     match cfg.layout {
         Layout::Compact => return draw_compact(d, cfg, snap),
         Layout::Card => return draw_card(d, cfg, snap),
+        Layout::Strip => return draw_strip(d, cfg, snap),
         _ => {}
     }
     let Some((rows, idx)) = rows(&*d, cfg, snap, gw) else { return };
@@ -734,6 +735,50 @@ fn draw_card(d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap) {
 }
 
 /// The Compact layout: one line on a thin bar with a 1 px progress line.
+/// Karaoke strip (2026-12-05 feedback): a band across the whole screen, at the top or above the hotbar, with the
+/// current line big and filling as it is sung, and the next line small under it.
+fn draw_strip(d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap) {
+    let Status::Ready(t) = &snap.status else { return };
+    let Some(i) = t.line_at(snap.lyric_time) else { return };
+    let [gw, gh] = d.size();
+    let (big, small) = (cfg.hud_scale * 1.4, cfg.hud_scale * 0.85);
+    let line = &t.lines[i];
+    let text = if line.text.is_empty() { "♪".to_string() } else { ellipsize(&*d, &line.text, big, gw - 24.0) };
+    let next = t.lines.get(i + 1).map(|n| ellipsize(&*d, &n.text, small, gw - 24.0)).unwrap_or_default();
+    let h = LINE_H * big + LINE_H * small + 12.0;
+    let y = match cfg.anchor {
+        Anchor::Top => 4.0,
+        _ => gh - 62.0 - h,
+    } + cfg.hud_y;
+    let pal = card_palette(cfg, snap);
+    let accent = if cfg.style.animated() { pal[0] } else { cfg.highlight };
+    let dim = if snap.playing { 1.0 } else { 0.6 };
+    if cfg.bg_opacity > 0.0 {
+        d.fill([0.0, y, gw, h], argb(0x000000, cfg.bg_opacity));
+        d.fill([0.0, y, gw, 1.0], argb(accent, 0.6 * dim));
+    }
+    let tw = line_width(&*d, &text) * big;
+    let tx = (gw - tw) / 2.0 + cfg.hud_x;
+    let ty = y + 4.0;
+    draw_line(d, &text, [tx, ty], big, argb(cfg.text, dim), cfg.shadow);
+    if !t.estimated && !line.text.is_empty() {
+        let f = karaoke::fill(line, t.lines.get(i + 1).map(|n| n.time_ms), snap.word_time);
+        if f > 0.0 {
+            let sung_w = tw * f + 0.5;
+            let clip = if crate::logic::style::rtl(&text) { [tx + tw - sung_w, y, sung_w, h] } else { [tx, y, sung_w, h] };
+            let (t2, shadow) = (text.clone(), cfg.shadow);
+            let _ = d.with_scissor(clip, &mut |d: &mut dyn DrawContext| draw_line(d, &t2, [tx, ty], big, argb(accent, dim), shadow));
+        }
+    }
+    if !next.is_empty() {
+        let nw = line_width(&*d, &next) * small;
+        draw_line(d, &next, [(gw - nw) / 2.0 + cfg.hud_x, ty + LINE_H * big + 3.0], small, argb(cfg.text, 0.55 * dim), cfg.shadow);
+    }
+    if let Some(f) = progress(snap) {
+        d.fill([0.0, y + h - 1.0, gw * f, 1.0], argb(accent, 0.8 * dim));
+    }
+}
+
 fn draw_compact(d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap) {
     let Some(song) = &snap.song else { return };
     let [gw, gh] = d.size();

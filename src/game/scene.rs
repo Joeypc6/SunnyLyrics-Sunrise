@@ -415,7 +415,8 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
     let follow_at = if cfg.follow {
         let target = view.camera.yaw;
         let y = match s.follow_yaw {
-            Some(y) => y + (((target - y + 540.0).rem_euclid(360.0)) - 180.0) * 0.12,
+            // Eased by time, not by frame, so it keeps up at any frame rate (2026-12-05: it fell behind in fast flight).
+            Some(y) => y + (((target - y + 540.0).rem_euclid(360.0)) - 180.0) * super::world::ease_k(dt, super::world::FOLLOW_TAU_MS),
             None => target,
         };
         s.follow_yaw = Some(y);

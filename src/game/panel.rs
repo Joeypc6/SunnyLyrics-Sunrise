@@ -227,7 +227,7 @@ pub fn init(host: &dyn ClientHost, screen: &ScreenView<'_>, widgets: &mut dyn Sc
         PARTIES => init_parties(host, screen, widgets),
         SETTINGS => init_settings(host, screen, widgets),
         PICKER => init_picker(screen, widgets),
-        _ => init_main(screen, widgets),
+        _ => init_main(host, screen, widgets),
     }
 }
 
@@ -242,7 +242,7 @@ pub fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenView<
 
 // ---- Now playing -------------------------------------------------------------------------------------------------
 
-const MAIN_BODY: f32 = 176.0;
+const MAIN_BODY: f32 = 202.0;
 
 /// The timing rows: (label key, English, nudge buttons). Line timing is this song's nudge; word timing is the
 /// setting (every song).
@@ -274,7 +274,7 @@ fn timing_buttons(widgets: &mut dyn ScreenWidgets, win: Win, y: f32, word: bool)
     }));
 }
 
-fn init_main(screen: &ScreenView<'_>, widgets: &mut dyn ScreenWidgets) {
+fn init_main(host: &dyn ClientHost, screen: &ScreenView<'_>, widgets: &mut dyn ScreenWidgets) {
     let win = window(screen, MAIN_BODY);
     let (x, w, t) = (win.cx(), win.cw(), win.top());
     controls(widgets, x, t + 54.0, w, true);
@@ -284,6 +284,11 @@ fn init_main(screen: &ScreenView<'_>, widgets: &mut dyn ScreenWidgets) {
     widgets.add_button(button(r[0], tr("sunnylyrics.panel.reload_short", "Reload files"), |h| engine::reload(&settings::read(&*h).engine)));
     widgets.add_button(button(r[1], tr("sunnylyrics.panel.clear", "Clear cache"), |h| engine::clear_cache(&settings::read(&*h).engine)));
     widgets.add_button(button(r[2], tr("sunnylyrics.panel.folder_short", "Lyrics folder"), |h| crate::platform::open_folder(&settings::lyrics_dir(&*h))));
+    // Placement: one click to the next way of showing the lyrics (HUD, strip, follow, sky, ring, left where sung).
+    widgets.add_button(Button::new([x, t + 178.0, w, BTN_H], Text::literal(placement_label(settings::preset_now(host))), |s: &mut ButtonState, h: &mut dyn ClientHost| {
+        settings::next_preset(h);
+        s.message = Text::literal(placement_label(settings::preset_now(&*h)));
+    }));
     let f = split(x, win.foot(), w, 4);
     widgets.add_button(button(f[0], tr("sunnylyrics.panel.parties_button", "Parties…"), |h| show_page(h, PARTIES)));
     widgets.add_button(button(f[1], tr("sunnylyrics.panel.settings_button", "Settings…"), |h| show_page(h, SETTINGS)));
@@ -292,6 +297,18 @@ fn init_main(screen: &ScreenView<'_>, widgets: &mut dyn ScreenWidgets) {
         s.message = Text::literal(toggle_label());
     }));
     widgets.add_button(button(f[3], tr("gui.done", "Done"), |h| h.mod_screen_close(MOD_ID)));
+}
+
+/// "Placement: Follow me" (`None`: the settings match no preset, as with Both).
+fn placement_label(now: Option<usize>) -> String {
+    let name = match now {
+        Some(i) => {
+            let (k, en) = settings::PRESETS[i.min(settings::PRESETS.len() - 1)].name;
+            tr(k, en)
+        }
+        None => tr("sunnylyrics.preset.mixed", "HUD and world"),
+    };
+    tr("sunnylyrics.panel.placement", "Placement: %s").replace("%s", &name)
 }
 
 fn draw_main(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenView<'_>, snap: &Snap, cfg: &settings::Cfg) {
