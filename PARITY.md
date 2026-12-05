@@ -2,7 +2,7 @@
 
 Audited 2026-12-05 against the mod's own plan (Sunny Lyrics is a clean-room original, so there is no Java mod to match). Each status rests on the code plus tests or in-game evidence from the Windows PC (a Linux VM run counts only for Linux-only rows); a feature with no evidence on a current build is marked Untested. The current release is v0.1.1-alpha.2 for Sunrise Dev 814d486.
 
-**Score: 27 of 34 rows work = 79%.**
+**Score: 28 of 34 rows work = 82%.**
 
 | Area | Feature | Status | Evidence / notes |
 |---|---|---|---|
@@ -24,7 +24,7 @@ Audited 2026-12-05 against the mod's own plan (Sunny Lyrics is a clean-room orig
 | HUD | Karaoke styles (Classic, Vibrant, Rainbow, Album colours) | Works | In game, 2026-11-27/28 |
 | HUD | Now-playing card with album cover | Works | PC run fixes-1 on Dev 814d486, source 327c7fd, 2026-12-05: the Windows media fixture's cover shows on the card (shot 03-card) |
 | Scripts | Arabic, Persian, Urdu (joined, right to left) | Works | In game, 2026-11-29 |
-| Scripts | Hindi, other Indic scripts, Thai | Buggy | PC runs fixes-2b and fixes-3h on Dev 814d486, 2026-12-05: Thai title and lines are right; Hindi still shows gaps after the vowel signs ा and ि in titles and lines (being fixed) |
+| Scripts | Hindi, other Indic scripts, Thai | Works | PC runs fixes-2b (Thai) and fixes-3h (Hindi) on Dev 814d486, 2026-12-05: titles on the card and lyric lines drawn with letters joined on their headline and marks on their letter (native-resolution screenshots); the game's own glyph widths match the mod's Unifont table (probe in run fixes-4p). Conjuncts show as a letter with a virama, as in the game's font. Fixed in development, not released |
 | Scripts | Chinese, Japanese, Korean wrapping | Works | In game, 2026-11-28 |
 | World | Scene style (lyrics floating in the world) | Works | In game on Dev 814d486 |
 | World | Other world styles and Follow me | Works | In game, 2026-11-27; Classic, Vibrant and Rainbow again in PC run fixes-2a on Dev 814d486, 2026-12-05 (drawn from retained meshes, source 4b79ed0) |
