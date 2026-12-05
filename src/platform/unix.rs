@@ -1,12 +1,12 @@
 //! Linux (and other Unix): MPRIS through the `playerctl` command, HTTP through `curl`. Both are common desktop
-//! tools; without them the mod says so on its panel. macOS has neither media API here.
+//! tools; without them the mod says so on its panel. On macOS the song comes from Spotify or Music (`mac.rs`).
 
 use super::{MediaError, NowPlaying, Response};
 use std::process::Command;
 
 pub fn poll_media() -> Result<NowPlaying, MediaError> {
     if cfg!(target_os = "macos") {
-        return Err(MediaError::Unsupported("Now-playing detection isn't available on macOS yet."));
+        return super::mac::poll_media();
     }
     let fmt = "{{status}}\t{{xesam:title}}\t{{xesam:artist}}\t{{xesam:album}}\t{{mpris:length}}\t{{position}}\t{{playerName}}";
     let out = Command::new("playerctl").args(["metadata", "--format", fmt]).output().map_err(|_| MediaError::Unsupported("Install playerctl so Sunny Lyrics can see your music player."))?;
@@ -66,6 +66,9 @@ pub fn request(req: &super::Request) -> Result<Response, String> {
 
 /// `playerctl previous`, `play-pause` or `next`.
 pub fn control(c: super::Control) {
+    if cfg!(target_os = "macos") {
+        return super::mac::control(c);
+    }
     let arg = match c {
         super::Control::Previous => "previous",
         super::Control::PlayPause => "play-pause",

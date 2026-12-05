@@ -9,7 +9,8 @@ Sunny Lyrics 会随音乐逐行显示你正在听的歌曲的歌词：显示在 
 - **Windows：** 适用于媒体浮窗（音量弹窗）中出现的任何内容。
 - **Kopuz：** Sunny Lyrics 直接与 Kopuz 通信，并使用 Kopuz 自带的歌词（有逐字时间轴时会用），支持 Windows、Linux 和 macOS。
 - **Linux：** 需要 `playerctl` 命令。
-- **macOS：** 暂不支持检测正在播放的歌曲，因此模组无法得知在播什么，也就不显示任何内容。
+- **macOS：** 可检测 Spotify 和 Apple Music。首次使用时 macOS 会询问是否允许 Minecraft 控制它们，请允许
+  （系统设置 > 隐私与安全性 > 自动化）。macOS 上无法检测其他播放器。
 
 ## 歌词来源
 

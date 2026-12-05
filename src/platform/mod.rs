@@ -5,6 +5,8 @@
 mod win;
 #[cfg(not(windows))]
 mod unix;
+// Built everywhere so its parser is tested on every platform; used on macOS only.
+mod mac;
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 

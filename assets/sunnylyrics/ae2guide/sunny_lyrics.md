@@ -12,7 +12,8 @@ finds it by itself. No sign-in is needed.
 - **Kopuz:** Sunny Lyrics talks to Kopuz directly and uses Kopuz's own lyrics (word-timed where it has them), on
   Windows, Linux and macOS.
 - **Linux:** needs the `playerctl` command.
-- **macOS:** now-playing detection isn't available yet, so the mod can't tell which song is on and shows nothing.
+- **macOS:** Spotify and Apple Music are seen. The first time, macOS asks whether Minecraft may control them; allow it
+  (System Settings > Privacy & Security > Automation). Other players aren't seen on macOS.
 
 ## Where the lyrics come from
 

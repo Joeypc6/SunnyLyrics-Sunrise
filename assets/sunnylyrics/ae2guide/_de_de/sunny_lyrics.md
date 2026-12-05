@@ -12,8 +12,8 @@ erscheint. Sunny Lyrics findet ihn von selbst. Eine Anmeldung ist nicht nötig.
 - **Kopuz:** Sunny Lyrics spricht direkt mit Kopuz und nutzt dessen eigene Songtexte (wortgenau, wo vorhanden), unter
   Windows, Linux und macOS.
 - **Linux:** braucht den Befehl `playerctl`.
-- **macOS:** Die Erkennung des laufenden Songs gibt es noch nicht, die Mod kann also nicht wissen, was läuft, und zeigt
-  nichts an.
+- **macOS:** Spotify und Apple Music werden erkannt. Beim ersten Mal fragt macOS, ob Minecraft sie steuern darf; erlaube es
+  (Systemeinstellungen > Datenschutz & Sicherheit > Automation). Andere Player werden auf macOS nicht erkannt.
 
 ## Woher die Songtexte kommen
 
