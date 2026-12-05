@@ -1,15 +1,15 @@
 # Sunny Lyrics: completeness audit
 
-Audited 2026-12-05 against the mod's own plan (Sunny Lyrics is a clean-room original, so there is no Java mod to match). Each status rests on the code plus tests or in-game evidence from the Windows PC (runs on the Linux VM never count); a feature with no evidence on a current build is marked Untested. The current release is v0.1.1-alpha.2 for Sunrise Dev 814d486.
+Audited 2026-12-05 against the mod's own plan (Sunny Lyrics is a clean-room original, so there is no Java mod to match). Each status rests on the code plus tests or in-game evidence from the Windows PC (a Linux VM run counts only for Linux-only rows); a feature with no evidence on a current build is marked Untested. The current release is v0.1.1-alpha.2 for Sunrise Dev 814d486.
 
-**Score: 26 of 34 rows work = 76%.**
+**Score: 27 of 34 rows work = 79%.**
 
 | Area | Feature | Status | Evidence / notes |
 |---|---|---|---|
 | Source | Windows song detection (system media controls) | Works | In game on Dev 814d486 with a media fixture, 2026-12-03 |
 | Source | Spotify desktop app | Works | In game with real Spotify songs, 2026-11-28/29 |
 | Source | Browsers and other players | Untested | A silent page in Edge registered no media session in testing; no real browser check |
-| Source | Linux song detection (`playerctl`) | Untested | Linux-only; needs a real Linux desktop, not the VM |
+| Source | Linux song detection (`playerctl`) | Works | Linux VM run 20261205-125609 on Dev 814d486, current development source (a VM run counts for Linux-only rows, user, 2026-12-05): an MPRIS player's song found through `playerctl`, 59 synced lines from LRCLIB on the HUD, and the panel's play/pause and +10 s reach the player (its log: paused, playing, position +11.6 s) |
 | Source | macOS song detection | Missing | Not built |
 | Source | Kopuz (song and its own lyrics) | Untested | Code only |
 | Lyrics | LRCLIB lookup | Works | In game, many languages |
