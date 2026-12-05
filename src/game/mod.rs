@@ -165,6 +165,7 @@ pub fn client_tick(host: &mut dyn ClientHost) {
         }
     }
     crate::engine::tick(&cfg.engine);
+    world::clear_tick(&*host);
     art::tick(host, &crate::engine::snap(cfg.engine.offset_ms));
     crate::engine::set_word_offset(cfg.word_offset);
     party::client_tick(host, cfg.engine.offset_ms);

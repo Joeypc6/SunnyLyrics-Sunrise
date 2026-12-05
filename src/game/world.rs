@@ -19,13 +19,15 @@ const SPLIT_AT: usize = 40;
 /// elytra, riding, falling (2026-12-05 report: it fell behind or drifted off at speed).
 pub const FOLLOW_TAU_MS: f32 = 90.0;
 /// In the sky: size (times a name tag's), how far ahead and how high, and how slowly it turns after the view.
-const SKY_SCALE: f64 = 6.0;
+const SKY_SCALE: f64 = 20.0;
 const SKY_AHEAD: f64 = 36.0;
 const SKY_UP: f64 = 16.0;
 const SKY_TAU_MS: f32 = 700.0;
 /// Ring around me: the angle between neighbouring lines, and how fast they swing to their places.
-const RING_STEP: f32 = 38.0;
+const RING_STEP: f32 = 65.0;
 const RING_TAU_MS: f32 = 180.0;
+/// Ring around me: older lines stay round you this long (Left where sung: `FADE_MS`).
+const RING_FADE_MS: f32 = 12000.0;
 
 struct Label {
     rows: Vec<String>,
@@ -40,6 +42,8 @@ struct Label {
     /// Ring around me: its angle (yaw, degrees) and the one it swings to.
     ang: f32,
     ang_to: f32,
+    /// Ring around me: the share of the distance that is clear of blocks, eased.
+    frac: f64,
 }
 
 struct World {
@@ -51,12 +55,19 @@ struct World {
     yaw: Option<f32>,
     pitch: f32,
     sky_yaw: Option<f32>,
+    /// Open air (2026-12-05 feedback: lines must sit in open air you can see, never in a wall): the eye and the label
+    /// offsets this frame asks the client tick to check, what the tick found (the clear share of each offset, 0..1)
+    /// and Follow me's eased share.
+    ray_eye: [f64; 3],
+    rays: Vec<[f64; 3]>,
+    clear: Vec<f64>,
+    follow_frac: f64,
     /// The sung word (line, row, word) and since when (wall ms), for its bob.
     word: Option<(Option<usize>, usize, Option<usize>)>,
     word_since: i64,
 }
 
-static WORLD: Mutex<World> = Mutex::new(World { epoch: u64::MAX, index: None, labels: Vec::new(), last_frame: 0, yaw: None, pitch: 0.0, sky_yaw: None, word: None, word_since: 0 });
+static WORLD: Mutex<World> = Mutex::new(World { epoch: u64::MAX, index: None, labels: Vec::new(), last_frame: 0, yaw: None, pitch: 0.0, sky_yaw: None, ray_eye: [0.0; 3], rays: Vec::new(), clear: Vec::new(), follow_frac: 1.0, word: None, word_since: 0 });
 
 /// Split a long line into two rows at the space nearest the middle.
 fn split(text: &str) -> Vec<String> {
@@ -170,6 +181,62 @@ struct Probe {
 }
 static PROBE: Mutex<Probe> = Mutex::new(Probe { since: 0, last: None, speed: 0.0, dist: (f64::MAX, 0.0), off: (f64::MAX, 0.0) });
 
+/// Once a client tick: how much of each offset the last frame asked about is clear of blocks, by rays from the eye
+/// to the label's middle and to points 1.3 m to each side (a line is about 3 m wide), on the shapes the third-person
+/// camera stops on (glass and bars let it through). A hit pulls the label in to 0.6 m before the block, at least
+/// 0.8 m from the eye; an unloaded column counts as clear.
+pub fn clear_tick(host: &dyn ClientHost) {
+    let (eye, rays) = {
+        let w = WORLD.lock().unwrap_or_else(|e| e.into_inner());
+        (w.ray_eye, w.rays.clone())
+    };
+    if rays.is_empty() {
+        return;
+    }
+    let Some(level) = host.level(host.dimension()) else { return };
+    let share = |o: [f64; 3]| -> f64 {
+        let len = (o[0] * o[0] + o[1] * o[1] + o[2] * o[2]).sqrt();
+        if len < 1e-6 {
+            return 1.0;
+        }
+        let to = [eye[0] + o[0] * (len + 0.6) / len, eye[1] + o[1] * (len + 0.6) / len, eye[2] + o[2] * (len + 0.6) / len];
+        match level.clip(host, eye, to, ClipBlock::Visual, ClipFluid::None, CollisionContext::Empty) {
+            Ok(ClipOutcome::Hit(h)) if !h.miss => {
+                let d = ((h.location[0] - eye[0]).powi(2) + (h.location[1] - eye[1]).powi(2) + (h.location[2] - eye[2]).powi(2)).sqrt();
+                ((d - 0.6).max(0.8) / len).min(1.0)
+            }
+            _ => 1.0,
+        }
+    };
+    let clear: Vec<f64> = rays
+        .iter()
+        .map(|&o| {
+            let flat = (o[0] * o[0] + o[2] * o[2]).sqrt().max(1e-6);
+            let side = [-o[2] / flat * 1.3, 0.0, o[0] / flat * 1.3];
+            let ends = [[o[0] + side[0], o[1], o[2] + side[2]], [o[0] - side[0], o[1], o[2] - side[2]]];
+            ends.iter().fold(share(o), |m, &e| m.min(share(e)))
+        })
+        .collect();
+    WORLD.lock().unwrap_or_else(|e| e.into_inner()).clear = clear;
+}
+
+/// Under `SUNNYLYRICS_PERF`: world draws in the last 2 s and why they drew nothing (hidden, HUD only, no lyrics, no
+/// current line), printed every 2 s.
+static WHY: [std::sync::atomic::AtomicU64; 5] = [const { std::sync::atomic::AtomicU64::new(0) }; 5];
+static WHY_AT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+/// The song time at the last draw with no line.
+static WHY_T: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(i64::MIN);
+
+fn why(slot: usize, now: i64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    WHY[slot].fetch_add(1, Relaxed);
+    let at = WHY_AT.load(Relaxed);
+    if slot == 0 && now - at >= 2000 && WHY_AT.compare_exchange(at, now, Relaxed, Relaxed).is_ok() && at != 0 {
+        let n: Vec<u64> = WHY.iter().map(|c| c.swap(0, Relaxed)).collect();
+        eprintln!("sunnylyrics world: {} draws; empty: {} hidden, {} HUD only, {} no lyrics, {} no line (song time then {} ms)", n[0], n[1], n[2], n[3], n[4], WHY_T.swap(i64::MIN, Relaxed));
+    }
+}
+
 fn follow_probe(eye: [f64; 3], at: [f64; 3], yaw: f32, pitch: f32, now: i64) {
     let mut p = PROBE.lock().unwrap_or_else(|e| e.into_inner());
     let d = [at[0] - eye[0], at[1] + 0.5 - eye[1], at[2] - eye[2]];
@@ -189,7 +256,10 @@ fn follow_probe(eye: [f64; 3], at: [f64; 3], yaw: f32, pitch: f32, now: i64) {
         p.since = now;
     }
     if now - p.since >= 2000 {
-        eprintln!("sunnylyrics follow: top speed {:.1} m/s, distance {:.2}..{:.2} m, off view {:.1}..{:.1} deg", p.speed, p.dist.0, p.dist.1, p.off.0, p.off.1);
+        use std::sync::atomic::Ordering::Relaxed;
+        let m = &super::meshes::MISSES;
+        let (miss, derr, perr) = (m.swap(0, Relaxed), super::meshes::DRAW_ERRORS.swap(0, Relaxed), super::meshes::PREP_ERRORS.load(Relaxed));
+        eprintln!("sunnylyrics follow: top speed {:.1} m/s, distance {:.2}..{:.2} m, off view {:.1}..{:.1} deg, mesh misses {miss}, draw errors {derr}, prepare errors {perr}", p.speed, p.dist.0, p.dist.1, p.off.0, p.off.1);
         *p = Probe { since: now, last: p.last, speed: 0.0, dist: (f64::MAX, 0.0), off: (f64::MAX, 0.0) };
     }
 }
@@ -208,7 +278,13 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
         w.labels.clear();
         w.index = None;
     }
+    if crate::perf_on() {
+        why(0, now);
+    }
     if !visible || cfg.show == Where::Hud {
+        if crate::perf_on() {
+            why(if visible { 2 } else { 1 }, now);
+        }
         return;
     }
     let eye = view.camera_entity_eye.unwrap_or(view.camera.position);
@@ -223,10 +299,17 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
     w.sky_yaw = Some(sky_yaw);
 
     let Status::Ready(track) = &snap.status else {
+        if crate::perf_on() {
+            why(3, now);
+        }
         w.labels.clear();
         return;
     };
     let idx = track.line_at(snap.lyric_time);
+    if crate::perf_on() && !w.labels.iter().any(|l| l.current) && idx.is_none_or(|i| track.lines[i].text.is_empty()) {
+        why(4, now);
+        WHY_T.store(snap.lyric_time, std::sync::atomic::Ordering::Relaxed);
+    }
     if idx != w.index {
         w.index = idx;
         for l in &mut w.labels {
@@ -236,6 +319,9 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
             && !track.lines[i].text.is_empty()
         {
             let at = sung_at(eye, cam_yaw, cfg);
+            // Pulled in to stay in front of a wall (the share the tick found for this direction).
+            let f = if place == Placement::Sung { w.clear.first().copied().unwrap_or(1.0) } else { 1.0 };
+            let at = [eye[0] + (at[0] - eye[0]) * f, at[1], eye[2] + (at[2] - eye[2]) * f];
             let rows = split(&track.lines[i].text);
             // The older lines move up by the new line's height, so they stack above it instead of under it.
             let room = rows.len() as f64 * ROW_GAP + 0.08;
@@ -246,7 +332,7 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
             for (k, l) in w.labels.iter_mut().rev().enumerate() {
                 l.ang_to = cam_yaw - (k + 1) as f32 * RING_STEP;
             }
-            w.labels.push(Label { rows, at, age: 0.0, current: true, lift: 0.0, lift_to: 0.0, ang: cam_yaw, ang_to: cam_yaw });
+            w.labels.push(Label { rows, at, age: 0.0, current: true, lift: 0.0, lift_to: 0.0, ang: cam_yaw, ang_to: cam_yaw, frac: 1.0 });
         }
     }
     // Age the old lines while the song plays; drop the faded and the extras.
@@ -259,7 +345,32 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
         l.lift += (l.lift_to - l.lift) * (dt as f64 / 60.0).min(1.0);
         l.ang = ease_angle(l.ang, l.ang_to, ease_k(dt, RING_TAU_MS));
     }
-    w.labels.retain(|l| l.current || l.age < FADE_MS);
+    // Open air: the offsets for the tick to check, and the eased clear shares (in fast, out slowly).
+    let ease_frac = |f: f64, to: f64| f + (to - f) * ease_k(dt, if to < f { 50.0 } else { 300.0 }) as f64;
+    let lift = [0.0, 0.4, 0.0];
+    let off = |at: [f64; 3]| [at[0] - eye[0] + lift[0], at[1] - eye[1] + lift[1], at[2] - eye[2] + lift[2]];
+    let ring_r = cfg.world_distance.max(3.5) + 1.0;
+    let ring_at = |ang: f32| {
+        let v = dir(ang, 0.0);
+        [eye[0] + v[0] * ring_r, eye[1] + cfg.world_height - 0.5, eye[2] + v[2] * ring_r]
+    };
+    let rays: Vec<[f64; 3]> = match place {
+        Placement::Follow => vec![off(follow_at(eye, yaw, w.pitch, cfg))],
+        Placement::Sung => vec![off(sung_at(eye, cam_yaw, cfg))],
+        Placement::Ring => w.labels.iter().map(|l| off(ring_at(l.ang))).collect(),
+        Placement::Sky => Vec::new(),
+    };
+    let clear = if w.clear.len() == rays.len() { w.clear.clone() } else { vec![1.0; rays.len()] };
+    w.follow_frac = if place == Placement::Follow { ease_frac(w.follow_frac, clear[0]) } else { 1.0 };
+    if place == Placement::Ring {
+        for (l, c) in w.labels.iter_mut().zip(&clear) {
+            l.frac = ease_frac(l.frac, *c);
+        }
+    }
+    w.ray_eye = eye;
+    w.rays = rays;
+    let fade_ms = if place == Placement::Ring { RING_FADE_MS } else { FADE_MS };
+    w.labels.retain(|l| l.current || l.age < fade_ms);
     while w.labels.len() > MAX_LABELS {
         w.labels.remove(0);
     }
@@ -288,24 +399,28 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
     let mut new_word = word_state;
     for l in &w.labels {
         // Where, facing which way, and how big (times a name tag).
-        let fade = (l.age / FADE_MS).clamp(0.0, 1.0);
+        let fade = (l.age / fade_ms).clamp(0.0, 1.0);
         let old_alpha = (200.0 * (1.0 - fade) + 26.0 * fade) as u8;
         let (pos, right, sc) = match place {
             Placement::Sung if l.current => (l.at, cam_right, 1.0),
             Placement::Sung => ([l.at[0], l.at[1] + RISE_PER_S * l.age as f64 / 1000.0 + l.lift, l.at[2]], cam_right, 1.0),
             Placement::Follow if l.current => {
                 let at = follow_at(eye, yaw, w.pitch, cfg);
+                let f = w.follow_frac;
+                let at = [eye[0] + (at[0] - eye[0]) * f, eye[1] + (at[1] - eye[1]) * f, eye[2] + (at[2] - eye[2]) * f];
                 if crate::perf_on() {
                     follow_probe(eye, at, cam_yaw, cam_pitch, now);
                 }
-                (at, cam_right, 1.0)
+                // Pulled in before a wall, it shrinks with the distance, so it looks the same size and stays whole.
+                (at, cam_right, f.max(0.15))
             }
             Placement::Follow => continue,
             Placement::Sky => ([sky_at[0], sky_at[1] + l.lift * SKY_SCALE, sky_at[2]], cam_right, SKY_SCALE),
             Placement::Ring => {
-                let v = dir(l.ang, 0.0);
-                let r = cfg.world_distance.max(2.5);
-                ([eye[0] + v[0] * r, eye[1] + cfg.world_height - 0.5, eye[2] + v[2] * r], right_of(l.ang), 1.0)
+                // A line is about 3-4 m wide: at 4.5 m and 65° apart, neighbours do not overlap.
+                let at = ring_at(l.ang);
+                let at = [eye[0] + (at[0] - eye[0]) * l.frac, at[1], eye[2] + (at[2] - eye[2]) * l.frac];
+                (at, right_of(l.ang), l.frac.max(0.15))
             }
         };
         let (base_rgb, alpha) = if l.current { (cfg.highlight, 255u8) } else { (cfg.text, old_alpha) };

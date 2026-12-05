@@ -31,6 +31,11 @@ const KEEP_FRAMES: u64 = 480;
 const MAKE_PER_CALL: usize = 12;
 
 /// The mesh for `key` if it's made; otherwise it is queued (`text` and `options` are only built then).
+/// Under `SUNNYLYRICS_PERF`: misses, failed draws and failed `prepare_text` calls since the last follow probe line.
+pub static MISSES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static DRAW_ERRORS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static PREP_ERRORS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 pub fn get(key: &str, text: impl FnOnce() -> Text, options: impl FnOnce() -> WorldTextOptions) -> Option<TextMeshRef> {
     let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let c = g.get_or_insert_with(Cache::default);
@@ -38,6 +43,7 @@ pub fn get(key: &str, text: impl FnOnce() -> Text, options: impl FnOnce() -> Wor
         e.used = c.frame;
         return Some(e.mesh);
     }
+    MISSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if c.want.len() < 64 && !c.want.iter().any(|w| w.0 == key) {
         c.want.push((key.to_string(), text(), options()));
     }
@@ -46,6 +52,7 @@ pub fn get(key: &str, text: impl FnOnce() -> Text, options: impl FnOnce() -> Wor
 
 /// A draw answered stale: forget the mesh, so it's made again.
 pub fn forget(key: &str) {
+    DRAW_ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let Some(c) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         c.map.remove(key);
     }
@@ -67,7 +74,16 @@ pub fn prepare(host: &dyn ClientHost) {
     for mesh in old {
         let _ = mesh.destroy(host);
     }
-    let made: Vec<(String, TextMeshRef)> = want.into_iter().filter_map(|(k, t, o)| host.prepare_text(&t, o).ok().map(|m| (k, m))).collect();
+    let made: Vec<(String, TextMeshRef)> = want.into_iter().filter_map(|(k, t, o)| match host.prepare_text(&t, o) {
+            Ok(m) => Some((k, m)),
+            Err(e) => {
+                if PREP_ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 5 && crate::perf_on() {
+                    eprintln!("sunnylyrics mesh: prepare_text failed for {k:?}: {e:?}");
+                }
+                None
+            }
+        })
+        .collect();
     if made.is_empty() {
         return;
     }
