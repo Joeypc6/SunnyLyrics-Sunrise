@@ -467,7 +467,7 @@ fn draw_glyphs(
     let sung_count = sung.floor() as usize;
     // Every glyph draw (glow copies first) goes into one batch drawn from per-glyph retained meshes (the 0.1 ms
     // frame budget: no layout on the per-frame path); a glyph whose mesh isn't made yet is drawn as text.
-    let mut batch: Vec<(String, [f32; 2], f32, u32, bool)> = Vec::with_capacity(n * 2);
+    let mut batch: Vec<(char, [f32; 2], f32, u32, bool)> = Vec::with_capacity(n * 2);
     let mut x = at[0];
     for (j, c) in chars.iter().enumerate() {
         let cw = widths[j] * scale;
@@ -490,16 +490,15 @@ fn draw_glyphs(
         let gw = widths[j] * gs;
         let gx = x + cw / 2.0 - gw / 2.0;
         let gy = at[1] + dy + 4.0 * scale - 4.0 * gs;
-        let mut b = [0u8; 4];
-        let glyph: &str = c.encode_utf8(&mut b);
+        let glyph = *c;
         if part > 0.0 {
             // The glow: one copy a quarter larger about the glyph's centre (about a font pixel round it), where four
             // offset copies were (the 0.1 ms frame budget).
             let ga = argb(glow_c, 0.45 * alpha * part);
             let gl = gs * 1.25;
-            batch.push((glyph.to_string(), [gx - gw * 0.125, gy - 8.0 * gs * 0.125], gl, ga, false));
+            batch.push((glyph, [gx - gw * 0.125, gy - 8.0 * gs * 0.125], gl, ga, false));
         }
-        batch.push((glyph.to_string(), [gx, gy], gs, argb(colour, alpha), cfg.shadow));
+        batch.push((glyph, [gx, gy], gs, argb(colour, alpha), cfg.shadow));
         x += cw;
     }
     draw_batch(d, &batch);
@@ -507,16 +506,10 @@ fn draw_glyphs(
 
 /// Draw `(glyph, at, scale, argb, shadow)` items from retained meshes in one GUI group; any without a mesh yet (or
 /// all, if the group is refused) as plain scaled text.
-fn draw_batch(d: &mut dyn DrawContext, items: &[(String, [f32; 2], f32, u32, bool)]) {
-    let meshes: Vec<Option<TextMeshRef>> = items
-        .iter()
-        .map(|(g, _, _, _, shadow)| {
-            super::meshes::get(&format!("g{}{}", u8::from(*shadow), g), || Text::literal(g.clone()), || {
-                let o = WorldTextOptions::default();
-                if *shadow { o.with_shadow() } else { o }
-            })
-        })
-        .collect();
+fn draw_batch(d: &mut dyn DrawContext, items: &[(char, [f32; 2], f32, u32, bool)]) {
+    use super::meshes::Glyph;
+    let keys: Vec<(char, Glyph)> = items.iter().map(|(g, _, _, _, shadow)| (*g, if *shadow { Glyph::GuiShadow } else { Glyph::Gui })).collect();
+    let meshes = super::meshes::glyphs(&keys);
     let mut failed = vec![false; items.len()];
     let drawn = d.draw_gui(&mut |c: &mut dyn GuiCanvas| {
         for (k, (_, at, scale, colour, _)) in items.iter().enumerate() {
@@ -530,8 +523,12 @@ fn draw_batch(d: &mut dyn DrawContext, items: &[(String, [f32; 2], f32, u32, boo
     });
     crate::perf_count(items.len() as u64);
     for (k, (g, at, scale, colour, shadow)) in items.iter().enumerate() {
+        if failed[k] {
+            super::meshes::forget_glyph(keys[k]);
+        }
         if meshes[k].is_none() || failed[k] || drawn.is_err() {
-            d.text_scaled(g, *at, *scale, *colour, *shadow);
+            let mut b = [0u8; 4];
+            d.text_scaled(g.encode_utf8(&mut b), *at, *scale, *colour, *shadow);
         }
     }
 }

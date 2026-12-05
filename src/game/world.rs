@@ -151,6 +151,22 @@ fn styled(text: &str, rgb: u32) -> Text {
 #[allow(clippy::too_many_arguments)]
 fn mesh_tag(d: &mut dyn WorldDrawContext, at: [f64; 3], right: [f64; 3], scale: f64, text: &str, centre: bool, see_through: bool, backdrop: bool, argb: u32) -> bool {
     let s = 0.025 * scale as f32;
+    let (rx, rz) = (right[0] as f32, right[2] as f32);
+    let pose = [rx * s, 0.0, -rz * s, 0.0, 0.0, -s, 0.0, 0.0, rz * s, 0.0, rx * s, 0.0];
+    let origin = [at[0], at[1] + 0.5 * scale, at[2]];
+    // A single glyph (the animated styles draw lines glyph by glyph): the glyph cache, with no key string to build.
+    let mut it = text.chars();
+    if let (Some(c), None, false, false) = (it.next(), it.next(), centre, backdrop) {
+        use super::meshes::Glyph;
+        let k = (c, if see_through { Glyph::WorldSeeThrough } else { Glyph::World });
+        let Some(mesh) = super::meshes::glyphs(&[k])[0] else { return false };
+        crate::perf_count(1);
+        if d.draw_text_mesh(mesh, origin, pose, argb).is_ok() {
+            return true;
+        }
+        super::meshes::forget_glyph(k);
+        return false;
+    }
     let key = format!("n{}{}{}|{text}", centre as u8, see_through as u8, backdrop as u8);
     let width = |d: &dyn WorldDrawContext| if centre { d.text_width(&Text::literal(text)) } else { 0.0 };
     let options = || {
@@ -160,10 +176,8 @@ fn mesh_tag(d: &mut dyn WorldDrawContext, at: [f64; 3], right: [f64; 3], scale: 
         o
     };
     let Some(mesh) = super::meshes::get(&key, || Text::literal(text), options) else { return false };
-    let (rx, rz) = (right[0] as f32, right[2] as f32);
-    let pose = [rx * s, 0.0, -rz * s, 0.0, 0.0, -s, 0.0, 0.0, rz * s, 0.0, rx * s, 0.0];
     crate::perf_count(1);
-    if d.draw_text_mesh(mesh, [at[0], at[1] + 0.5 * scale, at[2]], pose, argb).is_ok() {
+    if d.draw_text_mesh(mesh, origin, pose, argb).is_ok() {
         return true;
     }
     super::meshes::forget(&key);

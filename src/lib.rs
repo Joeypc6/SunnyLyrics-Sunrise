@@ -35,9 +35,12 @@ fn snap(host: &dyn ClientHost) -> (std::sync::Arc<game::settings::Cfg>, engine::
 mod perf {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    pub static GUI: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
-    pub static WORLD: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
-    pub static TICK: [AtomicU64; 2] = [AtomicU64::new(0), AtomicU64::new(0)];
+    /// Per hook: total ns, calls, the slowest call (ns) and calls over 100 µs, since the last log line.
+    pub static GUI: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    pub static WORLD: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    pub static TICK: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    /// The slowest frame (GUI plus world hook in the same frame, ns) and frames over 100 µs.
+    static FRAME: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
     /// Text draws issued since the last log line.
     pub static DRAWS: AtomicU64 = AtomicU64::new(0);
     static LOGGED: AtomicBool = AtomicBool::new(false);
@@ -50,25 +53,52 @@ mod perf {
     }
 
     /// Run `f`, adding its time to `slot` when timing is on.
-    pub fn time<R>(slot: &[AtomicU64; 2], f: impl FnOnce() -> R) -> R {
+    pub fn time<R>(slot: &[AtomicU64; 4], f: impl FnOnce() -> R) -> R {
         if !on() {
             return f();
         }
         let t = std::time::Instant::now();
         let r = f();
-        slot[0].fetch_add(t.elapsed().as_nanos() as u64, Relaxed);
+        let ns = t.elapsed().as_nanos() as u64;
+        slot[0].fetch_add(ns, Relaxed);
+        slot[2].fetch_max(ns, Relaxed);
+        if ns > 100_000 {
+            slot[3].fetch_add(1, Relaxed);
+        }
+        // A frame is the world hook then the GUI hook: FRAME[0] collects the world part, the GUI call closes it.
+        if std::ptr::eq(slot, &WORLD) {
+            FRAME[0].store(ns, Relaxed);
+        } else if std::ptr::eq(slot, &GUI) {
+            let frame = ns + FRAME[0].swap(0, Relaxed);
+            FRAME[1].fetch_max(frame, Relaxed);
+            if frame > 100_000 {
+                FRAME[2].fetch_add(1, Relaxed);
+            }
+        }
         let n = slot[1].fetch_add(1, Relaxed) + 1;
         // Every 1000 frames, or every 10 s on a slow machine (a software renderer may draw only a few frames a second).
         let secs = START.get_or_init(std::time::Instant::now).elapsed().as_secs();
         let due = n.is_multiple_of(1000) || secs >= LAST.load(Relaxed) + 10;
         if std::ptr::eq(slot, &GUI) && due && !LOGGED.swap(true, Relaxed) {
             LAST.store(secs, Relaxed);
-            let us = |s: &[AtomicU64; 2]| {
+            let us = |s: &[AtomicU64; 4]| {
                 let (ns, k) = (s[0].swap(0, Relaxed), s[1].swap(0, Relaxed));
                 if k == 0 { 0.0 } else { ns as f64 / k as f64 / 1000.0 }
             };
+            let max = |s: &[AtomicU64; 4]| (s[2].swap(0, Relaxed) as f64 / 1000.0, s[3].swap(0, Relaxed));
             let draws = DRAWS.swap(0, Relaxed) as f64 / n as f64;
-            eprintln!("sunnylyrics perf: gui {:.1} us/frame, world {:.1} us/frame, tick {:.1} us/tick, {draws:.0} text draws/frame", us(&GUI), us(&WORLD), us(&TICK));
+            let (g, w, t) = (max(&GUI), max(&WORLD), max(&TICK));
+            let (fmax, fover) = (FRAME[1].swap(0, Relaxed) as f64 / 1000.0, FRAME[2].swap(0, Relaxed));
+            eprintln!(
+                "sunnylyrics perf: gui {:.1} us/frame, world {:.1} us/frame, tick {:.1} us/tick, {draws:.0} text draws/frame; max gui {:.0} world {:.0} tick {:.0} frame {fmax:.0} us; frames over 100 us {fover} of {n}",
+                us(&GUI),
+                us(&WORLD),
+                us(&TICK),
+                g.0,
+                w.0,
+                t.0
+            );
+            let _ = (g.1, w.1, t.1);
             LOGGED.store(false, Relaxed);
         }
         r

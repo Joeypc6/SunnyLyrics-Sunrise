@@ -20,7 +20,70 @@ struct Entry {
 struct Cache {
     map: HashMap<String, Entry>,
     want: Vec<(String, Text, WorldTextOptions)>,
+    /// Single glyphs by (glyph, kind): the animated styles draw every glyph on its own each frame, so these are found
+    /// without building a key string (the 0.1 ms frame budget).
+    glyphs: HashMap<(char, Glyph), Entry>,
+    want_glyphs: Vec<(char, Glyph)>,
     frame: u64,
+}
+
+/// How a single-glyph mesh is made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Glyph {
+    /// HUD glyph, plain or with the text shadow.
+    Gui,
+    GuiShadow,
+    /// World glyph (full bright, its left end at the origin), drawn behind blocks or through them.
+    World,
+    WorldSeeThrough,
+}
+
+impl Glyph {
+    fn options(self) -> WorldTextOptions {
+        let o = WorldTextOptions::default();
+        match self {
+            Glyph::Gui => o,
+            Glyph::GuiShadow => o.with_shadow(),
+            Glyph::World | Glyph::WorldSeeThrough => {
+                let mut o = o.with_glowing().with_at([0.0, 0.0]);
+                o.see_through = self == Glyph::WorldSeeThrough;
+                o.background = 0;
+                o
+            }
+        }
+    }
+}
+
+/// The meshes for `glyphs` (one lock for the lot); a missing one is queued and comes back `None`.
+pub fn glyphs(keys: &[(char, Glyph)]) -> Vec<Option<TextMeshRef>> {
+    let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let c = g.get_or_insert_with(Cache::default);
+    let frame = c.frame;
+    let mut out = Vec::with_capacity(keys.len());
+    for k in keys {
+        match c.glyphs.get_mut(k) {
+            Some(e) => {
+                e.used = frame;
+                out.push(Some(e.mesh));
+            }
+            None => {
+                MISSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if c.want_glyphs.len() < 256 && !c.want_glyphs.contains(k) {
+                    c.want_glyphs.push(*k);
+                }
+                out.push(None);
+            }
+        }
+    }
+    out
+}
+
+/// A glyph draw answered stale: make it again.
+pub fn forget_glyph(k: (char, Glyph)) {
+    DRAW_ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if let Some(c) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        c.glyphs.remove(&k);
+    }
 }
 
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
@@ -58,6 +121,24 @@ pub fn forget(key: &str) {
     }
 }
 
+/// The private key a queued glyph travels under through `prepare` (a NUL can't start a lyric key).
+fn glyph_key(c: char, kind: Glyph) -> String {
+    format!("\0{}{c}", kind as u8)
+}
+
+fn parse_glyph_key(k: &str) -> Option<(char, Glyph)> {
+    let mut it = k.strip_prefix('\0')?.chars();
+    let kind = match it.next()? {
+        '0' => Glyph::Gui,
+        '1' => Glyph::GuiShadow,
+        '2' => Glyph::World,
+        '3' => Glyph::WorldSeeThrough,
+        _ => return None,
+    };
+    let c = it.next()?;
+    it.next().is_none().then_some((c, kind))
+}
+
 /// Once per render hook, outside any GUI drawing group: make the queued meshes and destroy the ones not drawn lately.
 pub fn prepare(host: &dyn ClientHost) {
     let (want, old) = {
@@ -66,9 +147,14 @@ pub fn prepare(host: &dyn ClientHost) {
         c.frame += 1;
         let frame = c.frame;
         let n = c.want.len().min(MAKE_PER_CALL);
-        let want: Vec<_> = c.want.drain(..n).collect();
+        let mut want: Vec<_> = c.want.drain(..n).collect();
+        // Glyphs are small: up to 4x as many a call.
+        let m = c.want_glyphs.len().min(MAKE_PER_CALL * 4);
+        want.extend(c.want_glyphs.drain(..m).map(|(ch, kind)| (glyph_key(ch, kind), Text::literal(ch.to_string()), kind.options())));
         let stale: Vec<String> = c.map.iter().filter(|(_, e)| frame - e.used > KEEP_FRAMES).map(|(k, _)| k.clone()).collect();
-        let old: Vec<TextMeshRef> = stale.iter().filter_map(|k| c.map.remove(k)).map(|e| e.mesh).collect();
+        let mut old: Vec<TextMeshRef> = stale.iter().filter_map(|k| c.map.remove(k)).map(|e| e.mesh).collect();
+        let stale_g: Vec<(char, Glyph)> = c.glyphs.iter().filter(|(_, e)| frame - e.used > KEEP_FRAMES).map(|(k, _)| *k).collect();
+        old.extend(stale_g.iter().filter_map(|k| c.glyphs.remove(k)).map(|e| e.mesh));
         (want, old)
     };
     for mesh in old {
@@ -91,10 +177,31 @@ pub fn prepare(host: &dyn ClientHost) {
     let c = g.get_or_insert_with(Cache::default);
     let frame = c.frame;
     for (k, mesh) in made {
-        if let Some(e) = c.map.insert(k, Entry { mesh, used: frame }) {
+        let old = match parse_glyph_key(&k) {
+            Some(g) => c.glyphs.insert(g, Entry { mesh, used: frame }),
+            None => c.map.insert(k, Entry { mesh, used: frame }),
+        };
+        if let Some(e) = old {
             // Made twice (queued again before the first was stored): keep one.
             let _ = e.mesh.destroy(host);
         }
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Queued glyphs come back to the glyph map under the same key, and lyric keys never look like one.
+    #[test]
+    fn glyph_keys_round_trip() {
+        for kind in [Glyph::Gui, Glyph::GuiShadow, Glyph::World, Glyph::WorldSeeThrough] {
+            for c in ['a', 'ก', '\u{093F}', '😀', '\0'] {
+                assert_eq!(parse_glyph_key(&glyph_key(c, kind)), Some((c, kind)));
+            }
+        }
+        assert_eq!(parse_glyph_key("n001|a"), None);
+        assert_eq!(parse_glyph_key("\u{0}0ab"), None);
+    }
+}
