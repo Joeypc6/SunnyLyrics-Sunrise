@@ -295,6 +295,7 @@ pub fn palette(cfg: &Cfg, snap: &Snap) -> [u32; 3] {
 
 /// Draw the ribbon. `visible` is the toggle key's state.
 pub fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap) {
+    crate::perf_probe_widths(|g| d.text_width(g));
     // The world labels' glyph widths are measured on the client tick (`measure_host`), not here: nothing per frame.
     if cfg.show == Where::World || host.hud_mode() != HudMode::AllVisible {
         return;
@@ -463,6 +464,9 @@ fn draw_glyphs(
     }
     let age = (now - anim.word_since) as f32;
     let sung_count = sung.floor() as usize;
+    // Every glyph draw (glow copies first) goes into one batch drawn from per-glyph retained meshes (the 0.1 ms
+    // frame budget: no layout on the per-frame path); a glyph whose mesh isn't made yet is drawn as text.
+    let mut batch: Vec<(String, [f32; 2], f32, u32, bool)> = Vec::with_capacity(n * 2);
     let mut x = at[0];
     for (j, c) in chars.iter().enumerate() {
         let cw = widths[j] * scale;
@@ -488,14 +492,46 @@ fn draw_glyphs(
         let mut b = [0u8; 4];
         let glyph: &str = c.encode_utf8(&mut b);
         if part > 0.0 {
-            let o = gs.max(1.0);
-            let ga = argb(glow_c, 0.3 * alpha * part);
-            for off in [[-o, 0.0], [o, 0.0], [0.0, -o], [0.0, o]] {
-                d.text_scaled(glyph, [gx + off[0], gy + off[1]], gs, ga, false);
+            // The glow: one copy a quarter larger about the glyph's centre (about a font pixel round it), where four
+            // offset copies were (the 0.1 ms frame budget).
+            let ga = argb(glow_c, 0.45 * alpha * part);
+            let gl = gs * 1.25;
+            batch.push((glyph.to_string(), [gx - gw * 0.125, gy - 8.0 * gs * 0.125], gl, ga, false));
+        }
+        batch.push((glyph.to_string(), [gx, gy], gs, argb(colour, alpha), cfg.shadow));
+        x += cw;
+    }
+    draw_batch(d, &batch);
+}
+
+/// Draw `(glyph, at, scale, argb, shadow)` items from retained meshes in one GUI group; any without a mesh yet (or
+/// all, if the group is refused) as plain scaled text.
+fn draw_batch(d: &mut dyn DrawContext, items: &[(String, [f32; 2], f32, u32, bool)]) {
+    let meshes: Vec<Option<TextMeshRef>> = items
+        .iter()
+        .map(|(g, _, _, _, shadow)| {
+            super::meshes::get(&format!("g{}{}", u8::from(*shadow), g), || Text::literal(g.clone()), || {
+                let o = WorldTextOptions::default();
+                if *shadow { o.with_shadow() } else { o }
+            })
+        })
+        .collect();
+    let mut failed = vec![false; items.len()];
+    let drawn = d.draw_gui(&mut |c: &mut dyn GuiCanvas| {
+        for (k, (_, at, scale, colour, _)) in items.iter().enumerate() {
+            let Some(mesh) = meshes[k] else { continue };
+            let ops = [mod_api::client::hud_layout::PoseOp::Translate(at[0], at[1]), mod_api::client::hud_layout::PoseOp::Scale(*scale, *scale)];
+            if c.scope(&ops, None, &mut |c: &mut dyn GuiCanvas| c.draw_text_mesh(mesh, *colour)).is_err() {
+                failed[k] = true;
             }
         }
-        d.text_scaled(glyph, [gx, gy], gs, argb(colour, alpha), cfg.shadow);
-        x += cw;
+        Ok(())
+    });
+    crate::perf_count(items.len() as u64);
+    for (k, (g, at, scale, colour, shadow)) in items.iter().enumerate() {
+        if meshes[k].is_none() || failed[k] || drawn.is_err() {
+            d.text_scaled(g, *at, *scale, *colour, *shadow);
+        }
     }
 }
 

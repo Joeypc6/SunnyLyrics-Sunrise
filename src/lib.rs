@@ -99,6 +99,18 @@ impl Mod {
 }
 
 /// Count text draws for the perf log (only when `SUNNYLYRICS_PERF` is set).
+/// With `SUNNYLYRICS_PERF`, once: the game's own widths of a few Indic and Thai glyphs beside the mod's Unifont table
+/// (does this build trim a glyph's blank leading columns, as the Indic layout assumes?).
+pub(crate) fn perf_probe_widths(width: impl Fn(&str) -> f32) {
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !perf::on() || DONE.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    for g in ["\u{092C}", "\u{093E}", "\u{093F}", "\u{0930}", "\u{094D}", "\u{0E01}", "\u{0E34}", "\u{092C}\u{093E}"] {
+        eprintln!("sunnylyrics probe: {:?} game {} table {:?}", g, width(g), crate::logic::arabic::metrics(g));
+    }
+}
+
 pub(crate) fn perf_count(n: u64) {
     if perf::on() {
         perf::DRAWS.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
