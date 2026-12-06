@@ -9,6 +9,9 @@ use crate::sunrise::*;
 use std::ops::ControlFlow;
 use std::sync::Mutex;
 
+/// The Scene style's own distance and height (blocks), as the World tab's defaults were before Ahead took them over.
+const SCENE_DISTANCE: f64 = 3.5;
+const SCENE_HEIGHT: f64 = 0.3;
 const FADE_IN_MS: f32 = 200.0;
 const FADE_OUT_MS: f32 = 500.0;
 const RISE: f64 = 0.12;
@@ -110,7 +113,7 @@ pub fn tick(host: &mut dyn ClientHost, cfg: &Cfg, snap: &Snap, sparkles: bool) {
     };
     let seed = crate::platform::now_ms() as u64 ^ ticks;
     if let (Some((index, rows, start, line_ms)), Some((eye, yaw, pitch))) = (pending, camera) {
-        let (target, anchor) = pick_anchor(&*host, eye, yaw, pitch, last_anchor, seed, cfg.world_height);
+        let (target, anchor) = pick_anchor(&*host, eye, yaw, pitch, last_anchor, seed, SCENE_HEIGHT);
         let d = sub(target, eye);
         let dist = len(d).max(0.001);
         let dir = [d[0] / dist, d[1] / dist, d[2] / dist];
@@ -175,13 +178,13 @@ pub fn tick(host: &mut dyn ClientHost, cfg: &Cfg, snap: &Snap, sparkles: bool) {
 #[cfg(any())]
 fn placement_name_tags(dist: f64, cfg: &Cfg) -> (f64, f64) {
     // Name tags can't be scaled on this SDK (sunrise#6143): bring the label nearer instead.
-    (dist.min((cfg.world_distance / cfg.text_size).clamp(1.5, 12.0)), PX)
+    (dist.min((SCENE_DISTANCE / cfg.text_size).clamp(1.5, 12.0)), PX)
 }
 
 fn placement(dist: f64, cfg: &Cfg) -> (f64, f64) {
     // Scaled labels can sit at the anchor (up to 16 blocks) and still read at the chosen size.
     let keep = dist.min(16.0);
-    (keep, PX * keep / (cfg.world_distance / cfg.text_size).max(0.5))
+    (keep, PX * keep / (SCENE_DISTANCE / cfg.text_size).max(0.5))
 }
 
 fn tag_options(see_through: bool, alpha: u8, _px: f64) -> NameTagOptions {
@@ -420,9 +423,9 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
             None => target,
         };
         s.follow_yaw = Some(y);
-        let (keep, _) = placement(cfg.world_distance.max(2.0), cfg);
+        let (keep, _) = placement(SCENE_DISTANCE.max(2.0), cfg);
         let dir = forward(y, (view.camera.pitch * 0.5).clamp(-30.0, 30.0));
-        Some([eye[0] + dir[0] * keep, eye[1] + dir[1] * keep + cfg.world_height, eye[2] + dir[2] * keep])
+        Some([eye[0] + dir[0] * keep, eye[1] + dir[1] * keep + SCENE_HEIGHT, eye[2] + dir[2] * keep])
     } else {
         s.follow_yaw = None;
         None

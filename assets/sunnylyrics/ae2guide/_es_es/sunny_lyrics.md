@@ -31,8 +31,7 @@ Elige un aspecto con **Estilo** en la página Ajustes (pestaña Pantalla):
 
 - **Escena**: cada línea aparece en algún lugar del mundo a tu alrededor (sobre un animal o jugador
   cercano, o justo delante), letra a letra con su propio color brillante y destellos; luego se desvanece y la siguiente
-  surge en otro sitio. **Colores de escena** elige un color nuevo por línea, tu color de realce o los colores del álbum;
-  **Colocación: Seguirme** mantiene la línea actual delante de ti. Con **Mostrar letras** en En el HUD o Ambos, las
+  surge en otro sitio. **Colores de escena** elige un color nuevo por línea, tu color de realce o los colores del álbum. Con **Mostrar letras** en En el HUD o Ambos, las
   letras también salen en el HUD, con todos sus ajustes.
 - **Vibrante**: las palabras se iluminan con colores soleados y fluidos al cantarse, con un brillo suave, una ligera
   onda y la palabra actual saltando. En el mundo, las palabras se mecen y derivan, y suben notas a su alrededor.
@@ -40,10 +39,19 @@ Elige un aspecto con **Estilo** en la página Ajustes (pestaña Pantalla):
 - **Colores del álbum**: colores tomados de la portada de la canción (Windows).
 - **Clásico** (predeterminado): colores lisos, sin movimiento. Es el más ligero para los FPS: los demás estilos y la letra en el mundo dibujan más texto en cada fotograma.
 
-### Volar
+### Dónde van las líneas
 
-Cuando vuelas rápido (élitros, una vagoneta veloz, cualquier cosa por encima de 8 bloques por segundo), las líneas
-nuevas del mundo aparecen hasta 12 bloques por delante, hacia donde vas, en vez de quedarse atrás.
+**Colocación** (pestaña Mundo, o el botón de ubicación del panel `;`) decide dónde van las líneas en el mundo, una
+línea cada vez:
+
+- **Delante** (por defecto): cada línea a unos 15 bloques frente a ti, a la derecha y a la izquierda por turnos, un poco
+  por encima de los ojos, mirándote. Se queda donde está mientras caminas; a más de 7 bloques por segundo te acompaña
+  (del todo desde 20), y las líneas nuevas salen más lejos y más grandes. **Distancia** y **Altura** la mueven.
+- **Cielo**: cada línea en lo alto, en un anillo de 20 bloques a tu alrededor y 14 de alto, delante, a la derecha y a la
+  izquierda por turnos, inclinada para mirarte.
+
+Las líneas se ven a través de las paredes (**Ver a través de paredes**, activado por defecto). **Ubicación: HUD** las
+muestra en tu pantalla.
 
 ## Diseños del HUD
 
@@ -56,9 +64,7 @@ mundo):
 - **Compacto**: una línea en una barra fina con una línea de progreso.
 - **Flotante**: las líneas sin panel.
 
-**Líneas visibles** fija 1, 3 o 5 líneas. Al empezar una canción nueva, una tarjeta con su portada, nombre, artista y
-tiempo se desliza arriba a la derecha durante 5 segundos (pestaña Pantalla: **Tarjeta de reproducción**: Arriba
-derecha, Arriba izquierda o No; **Mantener la tarjeta** la deja mientras suene música).
+**Líneas visibles** fija 1, 3 o 5 líneas. Mientras suena una canción, una tarjeta con su portada, nombre, artista y tiempo queda arriba a la izquierda (pestaña Pantalla: **Tarjeta de reproducción**: Arriba derecha, Arriba izquierda o No; sin **Mantener la tarjeta** solo aparece 5 segundos al empezar una canción).
 
 Mientras suena tu canción, la música de Minecraft se atenúa y vuelve después (**Bajar música de Minecraft**). Las letras
 se ocultan 5 segundos después de pausar o parar tu música (**Ocultar en pausa**).

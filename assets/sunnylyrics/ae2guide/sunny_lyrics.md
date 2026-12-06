@@ -31,8 +31,7 @@ Pick a look with **Style** on the Settings page (Display tab):
 
 - **Scene**: each line appears somewhere in the world around you (above a nearby animal or player, or
   just ahead), letter by letter in its own glowing colour, with sparkles; then it fades and the next line pops up
-  somewhere else. **Scene colours** picks a new colour each line, your highlight colour or the album's colours;
-  **Placement: Follow me** keeps the current line ahead of you. With **Show lyrics** on the HUD or Both, the HUD
+  somewhere else. **Scene colours** picks a new colour each line, your highlight colour or the album's colours. With **Show lyrics** on the HUD or Both, the HUD
   lyrics show too, with every HUD setting.
 - **Vibrant**: the words light up in flowing sunny colours as they're sung, with a soft glow, a gentle wave
   and the current word popping up. In the world, words bob and drift and notes rise around them.
@@ -40,10 +39,17 @@ Pick a look with **Style** on the Settings page (Display tab):
 - **Album colours**: colours taken from the song's cover art (Windows).
 - **Classic** (default): plain colours, no motion. The lightest on your frame rate: the other styles and lyrics in the world draw more text every frame, so in a big modpack keep Classic on the HUD.
 
-### Flying
+### Where lines go
 
-When you fly fast (elytra, a fast minecart, anything over 8 blocks a second), new lines in the world appear up to 12
-blocks ahead of you, where you're going, instead of falling behind.
+**Placement** (World tab, or the Placement button on the `;` panel) sets where lines in the world go, one line at a
+time:
+
+- **Ahead** (default): each line about 15 blocks out in front of you, to the right and the left in turn, a little
+  above eye height, facing you. It stays where it is while you walk; moving faster than 7 blocks a second carries it
+  along (all the way from 20), and new lines go further out and bigger. **Distance** and **Height** move it.
+- **Sky**: each line up on a ring 20 blocks round and 14 high, ahead, right and left in turn, leaning down to face you.
+
+Lines show through walls (**See through walls**, on by default). **Placement: HUD** shows them on your screen instead.
 
 ## HUD layouts
 
@@ -56,9 +62,7 @@ instead):
 - **Compact**: one line on a thin bar with a progress line.
 - **Floating**: the lines with no panel.
 
-**Lines shown** sets 1, 3 or 5 lines. When a new song starts, a card with its cover, name, artist and time slides in
-at the top right for 5 seconds (Display tab: **Now-playing card**: top right, top left or off; **Keep the card shown**
-keeps it there while music plays).
+**Lines shown** sets 1, 3 or 5 lines. While a song plays, a card with its cover, name, artist and time stays at the top left (Display tab: **Now-playing card**: top right, top left or off; turn off **Keep the card shown** to show it for 5 seconds when a song starts).
 
 While your song plays, Minecraft's own music fades out and comes back after (**Quiet Minecraft's music**). Lyrics hide
 5 seconds after your music pauses or stops (**Hide when paused**).

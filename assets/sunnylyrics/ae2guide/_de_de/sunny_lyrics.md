@@ -32,7 +32,7 @@ Wähle einen Look mit **Stil** auf der Seite Einstellungen (Tab Anzeige):
 - **Szene**: Jede Zeile erscheint irgendwo in der Welt um dich (über einem Tier oder Spieler in der Nähe oder
   knapp vor dir), Buchstabe für Buchstabe in einer eigenen leuchtenden Farbe, mit Funkeln; dann verblasst sie und die
   nächste erscheint woanders. **Szenenfarben** wählt jede Zeile eine neue Farbe, deine Hervorhebungsfarbe oder die
-  Albumfarben; **Platzierung: Folgt mir** hält die aktuelle Zeile vor dir. Mit **Songtext zeigen** auf Im HUD oder
+  Albumfarben. Mit **Songtext zeigen** auf Im HUD oder
   Beides erscheint der Songtext auch im HUD, mit allen HUD-Einstellungen.
 - **Lebhaft**: Die Wörter leuchten beim Singen in fließenden, sonnigen Farben auf, mit sanftem Glühen, leichter Welle
   und hüpfendem aktuellem Wort. In der Welt wippen und treiben die Wörter, und Noten steigen um sie auf.
@@ -40,10 +40,19 @@ Wähle einen Look mit **Stil** auf der Seite Einstellungen (Tab Anzeige):
 - **Albumfarben**: Farben aus dem Cover des Songs (Windows).
 - **Klassisch** (Standard): einfache Farben, keine Bewegung. Am schonendsten für die Bildrate: die anderen Stile und Songtexte in der Welt zeichnen in jedem Bild mehr Text.
 
-### Fliegen
+### Wo die Zeilen stehen
 
-Wenn du schnell fliegst (Elytren, schnelle Lore, alles über 8 Blöcke pro Sekunde), erscheinen neue Zeilen in der Welt bis
-zu 12 Blöcke vor dir, in deiner Flugrichtung, statt zurückzubleiben.
+**Platzierung** (Tab Welt oder der Platzierungs-Knopf im `;`-Fenster) legt fest, wo die Zeilen in der Welt stehen,
+immer eine Zeile auf einmal:
+
+- **Vor dir** (Standard): jede Zeile etwa 15 Blöcke vor dir, abwechselnd rechts und links, etwas über Augenhöhe, dir
+  zugewandt. Beim Gehen bleibt sie stehen; ab 7 Blöcken pro Sekunde wird sie mitgenommen (ab 20 ganz), und neue Zeilen
+  kommen weiter hinaus und größer. **Abstand** und **Höhe** verschieben sie.
+- **Himmel**: jede Zeile hoch oben auf einem Ring, 20 Blöcke um dich und 14 hoch, abwechselnd vorne, rechts und links,
+  zu dir herab geneigt.
+
+Die Zeilen sind durch Wände zu sehen (**Durch Wände sehen**, standardmäßig an). **Platzierung: HUD** zeigt sie
+stattdessen auf dem Bildschirm.
 
 ## HUD-Layouts
 
@@ -56,9 +65,7 @@ in der Welt):
 - **Kompakt**: eine Zeile auf einer schmalen Leiste mit Fortschrittslinie.
 - **Schwebend**: die Zeilen ohne Feld.
 
-**Sichtbare Zeilen** setzt 1, 3 oder 5 Zeilen. Beim Start eines neuen Songs gleitet 5 Sekunden lang eine Karte mit Cover,
-Name, Interpret und Zeit oben rechts ein (Tab Anzeige: **Song-Karte**: Oben rechts, Oben links oder Aus; **Karte
-dauerhaft zeigen** lässt sie während der Musik stehen).
+**Sichtbare Zeilen** setzt 1, 3 oder 5 Zeilen. Solange ein Song läuft, steht oben links eine Karte mit Cover, Name, Interpret und Zeit (Tab Anzeige: **Song-Karte**: Oben rechts, Oben links oder Aus; ohne **Karte dauerhaft zeigen** erscheint sie nur 5 Sekunden lang, wenn ein Song beginnt).
 
 Solange dein Song läuft, wird Minecrafts eigene Musik ausgeblendet und kehrt danach zurück (**Minecraft-Musik leiser**).
 Der Songtext verschwindet 5 Sekunden nach Pause oder Stopp deiner Musik (**Bei Pause ausblenden**).

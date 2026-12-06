@@ -29,10 +29,8 @@ pub enum Layout {
 /// Where world lyrics go (the World tab's Placement).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Placement {
-    Sung,
-    Follow,
+    Ahead,
     Sky,
-    Ring,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,7 +83,7 @@ pub struct Cfg {
     pub hide_paused: bool,
     /// Word timing offset in ms (spec 09).
     pub word_offset: i64,
-    /// Placement is Follow me (the Scene style's follow).
+    /// The Scene style's follow (Follow me is no longer a placement: always off).
     pub follow: bool,
     pub placement: Placement,
     pub world_distance: f64,
@@ -153,14 +151,14 @@ use Kind::*;
 use Page::*;
 
 pub const DEFS: &[Def] = &[
-    Def { key: "show", label: ("sunnylyrics.setting.show", "Show lyrics"), kind: Choice(&[("sunnylyrics.option.hud", "On the HUD"), ("sunnylyrics.option.world", "In the world"), ("sunnylyrics.option.both", "Both")], 0), page: Display, tip: Some(("sunnylyrics.setting.show.tooltip", "Finds your song through the system media controls on Windows, and with playerctl on Linux.")) },
+    Def { key: "show", label: ("sunnylyrics.setting.show", "Show lyrics"), kind: Choice(&[("sunnylyrics.option.hud", "On the HUD"), ("sunnylyrics.option.world", "In the world"), ("sunnylyrics.option.both", "Both")], 1), page: Display, tip: Some(("sunnylyrics.setting.show.tooltip", "Finds your song through the system media controls on Windows, and with playerctl on Linux.")) },
     Def { key: "style", label: ("sunnylyrics.setting.style", "Style"), kind: Choice(&[("sunnylyrics.option.classic", "Classic"), ("sunnylyrics.option.vibrant", "Vibrant"), ("sunnylyrics.option.rainbow", "Rainbow"), ("sunnylyrics.option.album", "Album colours"), ("sunnylyrics.option.scene", "Scene")], 0), page: Display, tip: Some(("sunnylyrics.setting.style.tooltip", "Scene: lines appear around you in the world. Classic: plain colours. Vibrant: flowing colours and bouncing words. Rainbow: every letter its own colour. Album colours: from the cover art.")) },
     Def { key: "scene_colours", label: ("sunnylyrics.setting.scene_colours", "Scene colours"), kind: Choice(&[("sunnylyrics.option.scene_mix", "A new colour each line"), ("sunnylyrics.option.scene_highlight", "Highlight colour"), ("sunnylyrics.option.scene_album", "Album colours")], 0), page: Display, tip: Some(("sunnylyrics.setting.scene_colours.tooltip", "The Scene style's line colours.")) },
     Def { key: "text_colour", label: ("sunnylyrics.setting.text_colour", "Text colour"), kind: Colour(0xFFFFFF), page: Display, tip: None },
     Def { key: "highlight_colour", label: ("sunnylyrics.setting.highlight_colour", "Highlight colour"), kind: Colour(0xFFD54A), page: Display, tip: None },
     Def { key: "shadow", label: ("sunnylyrics.setting.shadow", "Text shadow"), kind: Toggle(true), page: Display, tip: None },
-    Def { key: "corner", label: ("sunnylyrics.setting.corner", "Now-playing card"), kind: Choice(&[("sunnylyrics.option.corner_off", "Off"), ("sunnylyrics.option.corner_right", "Top right"), ("sunnylyrics.option.corner_left", "Top left")], 1), page: Display, tip: Some(("sunnylyrics.setting.corner.tooltip", "A card with the cover, the song and the time, for 5 seconds when a song starts (or always, below).")) },
-    Def { key: "corner_always", label: ("sunnylyrics.setting.corner_always", "Keep the card shown"), kind: Toggle(false), page: Display, tip: Some(("sunnylyrics.setting.corner_always.tooltip", "Shows the now-playing card for as long as a song is playing.")) },
+    Def { key: "corner", label: ("sunnylyrics.setting.corner", "Now-playing card"), kind: Choice(&[("sunnylyrics.option.corner_off", "Off"), ("sunnylyrics.option.corner_right", "Top right"), ("sunnylyrics.option.corner_left", "Top left")], 2), page: Display, tip: Some(("sunnylyrics.setting.corner.tooltip", "A card with the cover, the song and the time, for 5 seconds when a song starts (or always, below).")) },
+    Def { key: "corner_always", label: ("sunnylyrics.setting.corner_always", "Keep the card shown"), kind: Toggle(true), page: Display, tip: Some(("sunnylyrics.setting.corner_always.tooltip", "Shows the now-playing card for as long as a song is playing.")) },
     Def { key: "duck_music", label: ("sunnylyrics.setting.duck_music", "Quiet Minecraft's music"), kind: Toggle(true), page: Display, tip: Some(("sunnylyrics.setting.duck_music.tooltip", "Fades the game's own music out while your song plays, and back in after.")) },
     Def { key: "hide_paused", label: ("sunnylyrics.setting.hide_paused", "Hide when paused"), kind: Toggle(true), page: Display, tip: Some(("sunnylyrics.setting.hide_paused.tooltip", "Hides the lyrics 5 seconds after your music pauses or stops.")) },
     Def { key: "hud_layout", label: ("sunnylyrics.setting.hud_layout", "HUD layout"), kind: Choice(&[("sunnylyrics.option.ribbon", "Ribbon"), ("sunnylyrics.option.card", "Card"), ("sunnylyrics.option.compact", "Compact"), ("sunnylyrics.option.floating", "Floating"), ("sunnylyrics.option.strip", "Karaoke strip")], 0), page: Hud, tip: Some(("sunnylyrics.setting.hud_layout.tooltip", "Ribbon: lines on a soft panel. Card: a dark glass card with the song and a progress bar. Compact: one line. Floating: text only. Karaoke strip: a wide band with the line big and the next one below.")) },
@@ -172,16 +170,16 @@ pub const DEFS: &[Def] = &[
     Def { key: "hud_y", label: ("sunnylyrics.setting.hud_y", "Move up / down"), kind: Range(-200.0, 200.0, 1.0, 0.0, ""), page: Hud, tip: None },
     Def { key: "prev_next", label: ("sunnylyrics.setting.prev_next", "Lines around the current one"), kind: Toggle(true), page: Hud, tip: None },
     Def { key: "song_title", label: ("sunnylyrics.setting.song_title", "Song title chip"), kind: Toggle(true), page: Hud, tip: None },
-    Def { key: "world_placement", label: ("sunnylyrics.setting.world_placement", "Placement"), kind: Choice(&[("sunnylyrics.option.left_where_sung", "Left where sung"), ("sunnylyrics.option.follow_me", "Follow me"), ("sunnylyrics.option.in_the_sky", "In the sky"), ("sunnylyrics.option.ring", "Ring around me")], 0), page: World, tip: Some(("sunnylyrics.setting.world_placement.tooltip", "Left where sung: lines stay where you heard them. Follow me: the line stays ahead of you at the distance below, at any speed. In the sky: big lines high up ahead. Ring around me: lines circle you. The Scene style places its own lines (Follow me works there too).")) },
-    Def { key: "world_distance", label: ("sunnylyrics.setting.world_distance", "Distance"), kind: Range(1.5, 8.0, 0.25, 3.5, " m"), page: World, tip: Some(("sunnylyrics.setting.world_distance.tooltip", "How far ahead the lines are: Follow me, Ring around me and new lines left where sung.")) },
-    Def { key: "world_height", label: ("sunnylyrics.setting.world_height", "Height"), kind: Range(-1.5, 2.0, 0.05, 0.3, " m"), page: World, tip: None },
-    Def { key: "text_size", label: ("sunnylyrics.setting.text_size", "Text size"), kind: Range(0.5, 2.0, 0.05, 1.0, "×"), page: World, tip: Some(("sunnylyrics.setting.text_size.tooltip", "Bigger brings lyrics nearer for now; once Sunrise can scale world text they keep their place and grow.")) },
+    Def { key: "world_placement", label: ("sunnylyrics.setting.world_placement", "Placement"), kind: Choice(&[("sunnylyrics.option.ahead", "Ahead"), ("sunnylyrics.option.sky", "Sky")], 0), page: World, tip: Some(("sunnylyrics.setting.world_placement.tooltip", "Ahead: each line out in front of you, to the right and the left in turn. Sky: lines up on a ring round you, ahead, right and left in turn, facing down at you.")) },
+    Def { key: "world_distance", label: ("sunnylyrics.setting.world_distance", "Distance"), kind: Range(3.0, 24.0, 1.0, 15.0, " m"), page: World, tip: Some(("sunnylyrics.setting.world_distance.tooltip", "How far out Ahead puts each line.")) },
+    Def { key: "world_height", label: ("sunnylyrics.setting.world_height", "Height"), kind: Range(-2.0, 5.0, 0.5, 2.5, " m"), page: World, tip: None },
+    Def { key: "text_size", label: ("sunnylyrics.setting.text_size", "Text size"), kind: Range(0.5, 2.0, 0.05, 1.0, "×"), page: World, tip: Some(("sunnylyrics.setting.text_size.tooltip", "How big the lyrics in the world are.")) },
     Def { key: "glow", label: ("sunnylyrics.setting.glow", "Glow"), kind: Choice(&[("sunnylyrics.option.glow_off", "Off"), ("sunnylyrics.option.glow_soft", "Soft"), ("sunnylyrics.option.glow_strong", "Strong")], 1), page: World, tip: None },
     Def { key: "sparkles", label: ("sunnylyrics.setting.sparkles", "Sparkles"), kind: Toggle(true), page: World, tip: None },
     Def { key: "cat_animations", label: ("sunnylyrics.setting.cat_animations", "Cat animations"), kind: Toggle(true), page: Display, tip: Some(("sunnylyrics.setting.cat_animations.tooltip", "The two cats on the lyrics panel blink, stretch, doze and now and then walk to a new spot. Click one to say hello.")) },
     Def { key: "cat_choice", label: ("sunnylyrics.setting.cat_choice", "Cats"), kind: Choice(&[("sunnylyrics.option.cats_random", "Random cats"), ("sunnylyrics.option.cats_fixed", "Tabby and Siamese")], 0), page: Display, tip: Some(("sunnylyrics.setting.cat_choice.tooltip", "Random cats: a new pair of cats each time you open the panel, from fourteen coats. Tabby and Siamese: always the Sunrise launcher's two.")) },
     Def { key: "world_backdrop", label: ("sunnylyrics.setting.world_backdrop", "Backdrop (Classic)"), kind: Toggle(false), page: World, tip: None },
-    Def { key: "see_through", label: ("sunnylyrics.setting.see_through", "See through walls"), kind: Toggle(false), page: World, tip: None },
+    Def { key: "see_through", label: ("sunnylyrics.setting.see_through", "See through walls"), kind: Toggle(true), page: World, tip: None },
     Def { key: "offset", label: ("sunnylyrics.setting.offset", "Line timing"), kind: Range(-5000.0, 5000.0, 10.0, 0.0, " ms"), page: Sync, tip: Some(("sunnylyrics.setting.offset.tooltip", "Positive values show each line earlier. Applies to every song.")) },
     Def { key: "word_offset", label: ("sunnylyrics.setting.word_offset", "Word timing"), kind: Range(-1000.0, 1000.0, 10.0, 0.0, " ms"), page: Sync, tip: Some(("sunnylyrics.setting.word_offset.tooltip", "Moves only the word-by-word fill and reveal. Positive values light each word earlier.")) },
     Def { key: "fetch_online", label: ("sunnylyrics.setting.fetch_online", "Fetch lyrics online (LRCLIB)"), kind: Toggle(true), page: Sync, tip: Some(("sunnylyrics.setting.fetch_online.tooltip", "Only the song's title, artist, album and length are sent to lrclib.net.")) },
@@ -319,12 +317,10 @@ pub fn read(h: &dyn ClientHost) -> Cfg {
         duck_music: b(h, "duck_music"),
         hide_paused: b(h, "hide_paused"),
         word_offset: f(h, "word_offset").round() as i64,
-        follow: c(h, "world_placement") == 1,
+        follow: false,
         placement: match c(h, "world_placement") {
-            1 => Placement::Follow,
-            2 => Placement::Sky,
-            3 => Placement::Ring,
-            _ => Placement::Sung,
+            1 => Placement::Sky,
+            _ => Placement::Ahead,
         },
         world_distance: f(h, "world_distance"),
         world_height: f(h, "world_height"),
@@ -429,22 +425,19 @@ const fn preset(key: &'static str, en: &'static str, show: u32, layout: Option<u
     Preset { name: (key, en), show, layout, place }
 }
 
-pub const PRESETS: [Preset; 6] = [
-    // HUD keeps the chosen layout (Ribbon, Card...), leaving only the strip.
+pub const PRESETS: [Preset; 3] = [
+    preset("sunnylyrics.preset.ahead", "Ahead", 1, None, Some(0)),
+    preset("sunnylyrics.preset.sky", "Sky", 1, None, Some(1)),
+    // HUD keeps the chosen layout (Ribbon, Card...).
     preset("sunnylyrics.preset.hud", "HUD", 0, None, None),
-    preset("sunnylyrics.preset.strip", "Karaoke strip", 0, Some(4), None),
-    preset("sunnylyrics.preset.follow", "Follow me", 1, None, Some(1)),
-    preset("sunnylyrics.preset.sky", "In the sky", 1, None, Some(2)),
-    preset("sunnylyrics.preset.ring", "Ring around me", 1, None, Some(3)),
-    preset("sunnylyrics.preset.sung", "Left where sung", 1, None, Some(0)),
 ];
 
-/// The preset the settings match now (HUD: by layout; world: by placement), if any.
+/// The preset the settings match now (world: by placement), if any.
 pub fn preset_now(h: &dyn ClientHost) -> Option<usize> {
-    let (show, layout, place) = (c(h, "show"), c(h, "hud_layout"), c(h, "world_placement"));
+    let (show, place) = (c(h, "show"), c(h, "world_placement"));
     match show {
-        0 => Some(if layout == 4 { 1 } else { 0 }),
-        1 => PRESETS.iter().position(|p| p.show == 1 && p.place == Some(place)),
+        0 => Some(2),
+        1 => PRESETS.iter().position(|p| p.show == 1 && p.place == Some(place.min(1))),
         _ => None,
     }
 }
@@ -454,10 +447,8 @@ pub fn next_preset(h: &mut dyn ClientHost) {
     let i = preset_now(&*h).map_or(0, |i| (i + 1) % PRESETS.len());
     let Preset { show, layout, place, .. } = PRESETS[i];
     set_choice(h, "show", show);
-    match layout {
-        Some(v) => set_choice(h, "hud_layout", v),
-        None if show == 0 && c(&*h, "hud_layout") == 4 => set_choice(h, "hud_layout", 0),
-        None => {}
+    if let Some(v) = layout {
+        set_choice(h, "hud_layout", v);
     }
     if let Some(v) = place {
         set_choice(h, "world_placement", v);

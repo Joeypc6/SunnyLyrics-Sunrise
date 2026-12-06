@@ -284,7 +284,7 @@ fn init_main(host: &dyn ClientHost, screen: &ScreenView<'_>, widgets: &mut dyn S
     widgets.add_button(button(r[0], tr("sunnylyrics.panel.reload_short", "Reload files"), |h| engine::reload(&settings::read(&*h).engine)));
     widgets.add_button(button(r[1], tr("sunnylyrics.panel.clear", "Clear cache"), |h| engine::clear_cache(&settings::read(&*h).engine)));
     widgets.add_button(button(r[2], tr("sunnylyrics.panel.folder_short", "Lyrics folder"), |h| crate::platform::open_folder(&settings::lyrics_dir(&*h))));
-    // Placement: one click to the next way of showing the lyrics (HUD, strip, follow, sky, ring, left where sung).
+    // Placement: one click to the next way of showing the lyrics (Ahead, Sky, HUD).
     widgets.add_button(Button::new([x, t + 178.0, w, BTN_H], Text::literal(placement_label(settings::preset_now(host))), |s: &mut ButtonState, h: &mut dyn ClientHost| {
         settings::next_preset(h);
         s.message = Text::literal(placement_label(settings::preset_now(&*h)));
@@ -299,7 +299,7 @@ fn init_main(host: &dyn ClientHost, screen: &ScreenView<'_>, widgets: &mut dyn S
     widgets.add_button(button(f[3], tr("gui.done", "Done"), |h| h.mod_screen_close(MOD_ID)));
 }
 
-/// "Placement: Follow me" (`None`: the settings match no preset, as with Both).
+/// "Placement: Ahead" (`None`: the settings match no preset, as with Both).
 fn placement_label(now: Option<usize>) -> String {
     let name = match now {
         Some(i) => {

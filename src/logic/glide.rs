@@ -42,6 +42,11 @@ impl Glide {
         self.last = Some((pos, now_ms));
     }
 
+    /// The smoothed velocity (blocks/s).
+    pub fn velocity(&self) -> [f64; 3] {
+        self.vel
+    }
+
     pub fn speed(&self) -> f64 {
         len(self.vel)
     }

@@ -33,7 +33,7 @@ Choisis un rendu avec **Style** sur la page Paramètres (onglet Affichage) :
 - **Scène** : chaque ligne apparaît quelque part dans le monde autour de toi (au-dessus d'un animal ou d'un
   joueur proche, ou juste devant), lettre par lettre dans sa propre couleur lumineuse, avec des étincelles ; puis elle
   s'efface et la suivante surgit ailleurs. **Couleurs de scène** choisit une couleur neuve par ligne, ta couleur
-  d'accent ou les couleurs de l'album ; **Placement : Me suit** garde la ligne actuelle devant toi. Avec **Afficher les
+  d'accent ou les couleurs de l'album. Avec **Afficher les
   paroles** sur Sur l'ATH ou Les deux, les paroles s'affichent aussi sur l'ATH, avec tous ses réglages.
 - **Éclatant** : les mots s'illuminent en couleurs ensoleillées fluides quand ils sont chantés, avec une lueur douce,
   une légère vague et le mot actuel qui rebondit. Dans le monde, les mots se balancent et dérivent, et des notes
@@ -42,10 +42,20 @@ Choisis un rendu avec **Style** sur la page Paramètres (onglet Affichage) :
 - **Couleurs de l'album** : couleurs tirées de la pochette du titre (Windows).
 - **Classique** (par défaut) : couleurs unies, sans mouvement. Le plus léger pour les FPS : les autres styles et les paroles dans le monde dessinent plus de texte à chaque image.
 
-### Voler
+### Où vont les lignes
 
-Quand tu voles vite (élytres, wagonnet rapide, tout ce qui dépasse 8 blocs par seconde), les nouvelles lignes du monde
-apparaissent jusqu'à 12 blocs devant toi, là où tu vas, au lieu de rester derrière.
+**Placement** (onglet Monde, ou le bouton Placement du panneau `;`) choisit où vont les lignes dans le monde, une ligne
+à la fois :
+
+- **Devant** (par défaut) : chaque ligne à environ 15 blocs devant toi, tour à tour à droite et à gauche, un peu
+  au-dessus des yeux, tournée vers toi. Elle reste en place quand tu marches ; au-delà de 7 blocs par seconde elle te
+  suit (complètement dès 20), et les nouvelles lignes vont plus loin et plus grandes. **Distance** et **Hauteur** la
+  déplacent.
+- **Ciel** : chaque ligne en hauteur sur un cercle de 20 blocs autour de toi et 14 de haut, devant, à droite puis à
+  gauche, penchée vers toi.
+
+Les lignes se voient à travers les murs (**Visible à travers les murs**, activé par défaut). **Placement : HUD** les
+affiche plutôt à l'écran.
 
 ## Dispositions de l'ATH
 
@@ -58,9 +68,7 @@ plutôt dans le monde) :
 - **Compact** : une ligne sur une barre fine avec un trait de progression.
 - **Flottant** : les lignes sans fond.
 
-**Lignes affichées** règle 1, 3 ou 5 lignes. Au début d'un nouveau titre, une carte avec sa pochette, son nom, l'artiste
-et la durée glisse en haut à droite pendant 5 secondes (onglet Affichage : **Carte du titre en cours** : En haut à
-droite, En haut à gauche ou Désactivé ; **Garder la carte affichée** la laisse pendant la musique).
+**Lignes affichées** règle 1, 3 ou 5 lignes. Pendant un titre, une carte avec sa pochette, son nom, l'artiste et la durée reste en haut à gauche (onglet Affichage : **Carte du titre en cours** : En haut à droite, En haut à gauche ou Désactivé ; sans **Garder la carte affichée**, elle n'apparaît que 5 secondes au début d'un titre).
 
 Pendant ton titre, la musique de Minecraft s'estompe et revient ensuite (**Baisser la musique du jeu**). Les paroles se
 masquent 5 secondes après la pause ou l'arrêt de ta musique (**Masquer en pause**).

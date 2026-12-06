@@ -31,8 +31,7 @@ Escolha um visual com **Estilo** na página Configurações (aba Exibição):
 
 - **Cena**: cada linha surge em algum lugar do mundo ao seu redor (sobre um animal ou jogador próximo, ou logo
   à frente), letra por letra em sua própria cor brilhante, com brilhos; depois some e a próxima aparece em outro lugar.
-  **Cores da cena** escolhe uma cor nova a cada linha, sua cor de destaque ou as cores do álbum; **Posicionamento: Me
-  seguir** mantém a linha atual à sua frente. Com **Mostrar letras** em No HUD ou Ambos, as letras também aparecem no
+  **Cores da cena** escolhe uma cor nova a cada linha, sua cor de destaque ou as cores do álbum. Com **Mostrar letras** em No HUD ou Ambos, as letras também aparecem no
   HUD, com todas as configurações dele.
 - **Vibrante**: as palavras se acendem em cores ensolaradas e fluidas conforme são cantadas, com um brilho suave, uma
   leve onda e a palavra atual saltando. No mundo, as palavras balançam e flutuam, e notas sobem ao redor delas.
@@ -40,10 +39,19 @@ Escolha um visual com **Estilo** na página Configurações (aba Exibição):
 - **Cores do álbum**: cores tiradas da capa da música (Windows).
 - **Clássico** (padrão): cores simples, sem movimento. É o mais leve para o FPS: os outros estilos e a letra no mundo desenham mais texto a cada quadro.
 
-### Voando
+### Onde ficam as linhas
 
-Quando você voa rápido (elytra, vagonete veloz, qualquer coisa acima de 8 blocos por segundo), as linhas novas do mundo
-aparecem até 12 blocos à sua frente, para onde você vai, em vez de ficarem para trás.
+**Posicionamento** (aba Mundo, ou o botão de posição do painel `;`) define onde ficam as linhas no mundo, uma linha
+por vez:
+
+- **À frente** (padrão): cada linha a uns 15 blocos à sua frente, alternando direita e esquerda, um pouco acima dos
+  olhos, voltada para você. Fica parada enquanto você anda; acima de 7 blocos por segundo ela acompanha você (por
+  completo a partir de 20), e as linhas novas saem mais longe e maiores. **Distância** e **Altura** a movem.
+- **Céu**: cada linha no alto, num anel de 20 blocos à sua volta e 14 de altura, à frente, à direita e à esquerda por
+  vez, inclinada para olhar para você.
+
+As linhas aparecem através das paredes (**Ver através de paredes**, ligado por padrão). **Posição: HUD** as mostra na
+sua tela.
 
 ## Layouts do HUD
 
@@ -55,9 +63,7 @@ Na aba HUD das Configurações, **Layout do HUD** muda como a letra fica na tela
 - **Compacto**: uma linha numa barra fina com uma linha de progresso.
 - **Flutuante**: as linhas sem painel.
 
-**Linhas exibidas** define 1, 3 ou 5 linhas. Ao começar uma música nova, um cartão com capa, nome, artista e tempo desliza
-no topo direito por 5 segundos (aba Exibição: **Cartão da música**: Topo direito, Topo esquerdo ou Desligado; **Manter o
-cartão** o deixa enquanto houver música).
+**Linhas exibidas** define 1, 3 ou 5 linhas. Enquanto uma música toca, um cartão com capa, nome, artista e tempo fica no topo esquerdo (aba Exibição: **Cartão da música**: Topo direito, Topo esquerdo ou Desligado; sem **Manter o cartão** ele só aparece por 5 segundos quando uma música começa).
 
 Enquanto sua música toca, a música do Minecraft abaixa e volta depois (**Baixar música do Minecraft**). As letras somem
 5 segundos depois de a música pausar ou parar (**Ocultar em pausa**).

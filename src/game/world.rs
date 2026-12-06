@@ -1,102 +1,129 @@
-//! Lyrics out in the world (spec 02 "In the world"), by the Placement setting:
-//! - Left where sung: each line floats where it was sung, then rises and fades.
-//! - Follow me: the current line hangs a set distance ahead of the player, facing them at any speed.
-//! - In the sky: big lines high up ahead, readable from the ground; older lines roll up and fade.
-//! - Ring around me: the lines circle the player, the new one ahead and the older ones swinging off to the left.
+//! Lyrics out in the world (spec 02 "In the world"), one line at a time, by the Placement setting:
+//! - Ahead: each new line is placed out ahead of you, to the right and the left in turn, above eye height, and stays
+//!   there facing you; it is carried along only when you move fast.
+//! - Sky: each new line goes up on a ring round you, ahead, to the right and to the left in turn, leaning back to face
+//!   down at you.
+//!
+//! Lines are drawn through walls by default ("See through walls"), so a line out past a hill still reads.
 
 use super::settings::{Cfg, Placement, Where};
 use crate::engine::{Snap, Status};
 use crate::sunrise::*;
 use std::sync::Mutex;
 
-const MAX_LABELS: usize = 4;
-const FADE_MS: f32 = 4000.0;
-const RISE_PER_S: f64 = 0.25;
-const ROW_GAP: f64 = 0.27;
-const SPLIT_AT: usize = 40;
-/// Follow me: how fast the line swings after the view (time constant, ms). Eased by time, not per frame, and the
-/// position is pinned to the camera's own (interpolated) eye, so it keeps its distance at any speed: sprint-flight,
-/// elytra, riding, falling (2026-12-05 report: it fell behind or drifted off at speed).
-pub const FOLLOW_TAU_MS: f32 = 90.0;
-/// In the sky: size (times a name tag's), how far ahead and how high, and how slowly it turns after the view.
-const SKY_SCALE: f64 = 20.0;
-const SKY_AHEAD: f64 = 36.0;
-// 12 m up at 36 m ahead: about 18° over the horizon, so a big (20×) two-row line stays under the top of a level view
-// (the vertical field of view is the same at 21:9; 16 m clipped its top row in the 2560×1080 shot).
-const SKY_UP: f64 = 12.0;
-const SKY_TAU_MS: f32 = 700.0;
+/// A line's size: this many times a name tag's at the set Text size of 1, and its rows: wrapped at this many font
+/// pixels, each row this many font pixels high.
+const TEXT_SCALE: f64 = 3.125;
+const WRAP_PX: f32 = 110.0;
+const ROW_PX: f64 = 10.0;
+/// Ahead: how far either side of the view a line goes (degrees, 65-100% of it, the sides taking turns) and how much
+/// its height varies (blocks either way).
+const SIDE_SPREAD: f64 = 50.0;
+const HEIGHT_JITTER: f64 = 0.6;
+/// Ahead: moving fast, a new line goes further out by this much travel time (s), at most this far (blocks), and is
+/// that much bigger.
+const SPEED_LEAD_S: f64 = 0.5;
+const MAX_LEAD: f64 = 40.0;
+/// Below this speed (blocks/s) a line stays where it was placed; from it to the full speed it is carried along more
+/// and more of the way you move.
+const FOLLOW_START: f64 = 7.0;
+const FOLLOW_FULL: f64 = 20.0;
+/// Ahead: how far the line's height may drift from where it belongs before it catches up (blocks), how fast it
+/// catches up and settles (per second), and from how far off it settles while you stand on the ground.
+const DEAD_ZONE: f64 = 8.0;
+const CATCH_RATE: f64 = 9.0;
+const SETTLE_RATE: f64 = 2.5;
+const SETTLE_FROM: f64 = 1.5;
+/// A jump of the camera this far in one frame (blocks) is a teleport: the line glides after it (time constant, s), or
+/// jumps there when it is further than `GLIDE_MAX`.
+const TELEPORT_MIN: f64 = 2.5;
+const GLIDE_TAU_S: f64 = 0.05;
+const GLIDE_MAX: f64 = 48.0;
+/// Sky: the ring's radius and height (blocks), the turn between lines (degrees: ahead, right, left) and the random
+/// turn added to each.
+const SKY_RADIUS: f64 = 20.0;
+const SKY_HEIGHT: f64 = 14.0;
+const SKY_SPREAD: f64 = 70.0;
+const SKY_JITTER: f64 = 8.0;
 /// cos 100°: a line further round than this from the view is not drawn.
 const BEHIND_COS: f64 = -0.173_648;
-/// Ring around me: the angle between neighbouring lines, and how fast they swing to their places.
-const RING_STEP: f32 = 65.0;
-const RING_TAU_MS: f32 = 180.0;
-/// Ring around me: older lines stay round you this long (Left where sung: `FADE_MS`).
-const RING_FADE_MS: f32 = 12000.0;
-const SKY_FADE_MS: f32 = 2500.0;
+/// Follow me's old easing time constant (ms), still used by the Scene style's own follow.
+pub const FOLLOW_TAU_MS: f32 = 90.0;
 
-struct Label {
+/// The line shown and where it is.
+struct Line {
     rows: Vec<String>,
+    /// The top of its first row is 0.5 above this point.
     at: [f64; 3],
-    /// Playing time since it stopped being current (ms); frozen while paused.
-    age: f32,
-    current: bool,
-    /// How far it has been pushed up (blocks) to make room for the lines after it, and where it is easing to: a new
-    /// line appears where the last one was (2026-12-05 VM test: the two overlapped until the old one faded).
-    lift: f64,
-    lift_to: f64,
-    /// Ring around me: its angle (yaw, degrees) and the one it swings to.
-    ang: f32,
-    ang_to: f32,
-    /// Ring around me: the share of the distance that is clear of blocks, eased.
-    frac: f64,
+    /// Its size, times a name tag's.
+    scale: f64,
+    /// Sky: placed on the ring (it then faces the eye, leaning back).
+    sky: bool,
 }
 
 struct World {
     epoch: u64,
     index: Option<usize>,
-    labels: Vec<Label>,
+    line: Option<Line>,
     last_frame: i64,
-    /// Follow me: the eased yaw and pitch; In the sky: the slower eased yaw.
-    yaw: Option<f32>,
-    pitch: f32,
-    sky_yaw: Option<f32>,
-    /// Open air (2026-12-05 feedback: lines must sit in open air you can see, never in a wall): the eye and the label
-    /// offsets this frame asks the client tick to check, what the tick found (the clear share of each offset, 0..1)
-    /// and Follow me's eased share.
-    ray_eye: [f64; 3],
-    rays: Vec<[f64; 3]>,
-    clear: Vec<f64>,
-    follow_frac: f64,
+    last_eye: Option<[f64; 3]>,
+    /// Ahead: the height above the eye the line belongs at, whether it is catching up to it, and the next side.
+    above_eye: f64,
+    catching: bool,
+    right_next: bool,
+    /// Sky: the next turn (0 ahead, 1 right, 2 left).
+    sky_step: usize,
+    /// What is left of a teleport for the line to glide after.
+    glide_left: [f64; 3],
     /// The sung word (line, row, word) and since when (wall ms), for its bob.
     word: Option<(Option<usize>, usize, Option<usize>)>,
     word_since: i64,
 }
 
-static WORLD: Mutex<World> = Mutex::new(World { epoch: u64::MAX, index: None, labels: Vec::new(), last_frame: 0, yaw: None, pitch: 0.0, sky_yaw: None, ray_eye: [0.0; 3], rays: Vec::new(), clear: Vec::new(), follow_frac: 1.0, word: None, word_since: 0 });
+static WORLD: Mutex<World> = Mutex::new(World {
+    epoch: u64::MAX,
+    index: None,
+    line: None,
+    last_frame: 0,
+    last_eye: None,
+    above_eye: 0.0,
+    catching: false,
+    right_next: false,
+    sky_step: 0,
+    glide_left: [0.0; 3],
+    word: None,
+    word_since: 0,
+});
 
-/// Split a long line into two rows at the space nearest the middle.
-fn split(text: &str) -> Vec<String> {
-    if text.chars().count() <= SPLIT_AT {
+/// A line's rows: whole words up to `WRAP_PX` font pixels a row (a word too wide for a row comes cut between letter
+/// clusters). `width` measures a piece of text in font pixels.
+fn wrap(text: &str, width: impl Fn(&str) -> f32) -> Vec<String> {
+    if width(text) <= WRAP_PX {
         return vec![text.to_string()];
     }
-    let mid = text.len() / 2;
-    let cut = text.char_indices().filter(|(_, c)| *c == ' ').map(|(i, _)| i).min_by_key(|i| i.abs_diff(mid));
-    match cut {
-        Some(i) => vec![text[..i].trim().to_string(), text[i..].trim().to_string()],
-        // No spaces (Chinese, Japanese, Thai): halve it between letter clusters.
-        None => match crate::logic::style::halve(text) {
-            Some((a, b)) => vec![a, b],
-            None => vec![text.to_string()],
-        },
+    let mut rows: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for (word, spaced) in crate::logic::style::pieces(text, |p| width(p) <= WRAP_PX) {
+        let next = if cur.is_empty() { word.clone() } else if spaced { format!("{cur} {word}") } else { format!("{cur}{word}") };
+        if width(&next) <= WRAP_PX || cur.is_empty() {
+            cur = next;
+        } else {
+            rows.push(std::mem::take(&mut cur));
+            cur = word;
+        }
     }
+    if !cur.is_empty() {
+        rows.push(cur);
+    }
+    rows
 }
 
-/// Left where sung: where a new line goes, ahead of the view plus the glide lead (spec 09: flying fast, lines are
-/// left where you're going, not behind you).
-fn sung_at(eye: [f64; 3], yaw_deg: f32, cfg: &Cfg) -> [f64; 3] {
-    let yaw = (yaw_deg as f64).to_radians();
-    let lead = glide_lead();
-    [eye[0] - yaw.sin() * cfg.world_distance + lead[0], eye[1] + cfg.world_height - 0.5 + lead[1], eye[2] + yaw.cos() * cfg.world_distance + lead[2]]
+/// A text's width in font pixels from the measured glyph widths (6 a glyph when not measured yet).
+fn text_px(s: &str) -> f32 {
+    match super::hud::known_widths(s) {
+        Some(w) => w.iter().sum(),
+        None => s.chars().count() as f32 * 6.0,
+    }
 }
 
 /// The share of the way to go that easing with time constant `tau_ms` covers in `dt_ms`: the same feel at 30 or
@@ -105,65 +132,116 @@ pub fn ease_k(dt_ms: f32, tau_ms: f32) -> f32 {
     1.0 - (-dt_ms.max(0.0) / tau_ms).exp()
 }
 
-/// `from` eased toward `to` by `k`, the short way round.
-fn ease_angle(from: f32, to: f32, k: f32) -> f32 {
-    from + (((to - from + 540.0).rem_euclid(360.0)) - 180.0) * k
-}
-
 /// The unit vector for a yaw and pitch (degrees, the game's: yaw 0 looks south, pitch down is positive).
-fn dir(yaw_deg: f32, pitch_deg: f32) -> [f64; 3] {
-    let (y, p) = ((yaw_deg as f64).to_radians(), (pitch_deg as f64).to_radians());
+fn dir(yaw_deg: f64, pitch_deg: f64) -> [f64; 3] {
+    let (y, p) = (yaw_deg.to_radians(), pitch_deg.to_radians());
     [-y.sin() * p.cos(), -p.sin(), y.cos() * p.cos()]
 }
 
 /// A label's right-hand direction when it faces a viewer looking along `yaw_deg`.
-fn right_of(yaw_deg: f32) -> [f64; 3] {
-    let y = (yaw_deg as f64).to_radians();
+fn right_of(yaw_deg: f64) -> [f64; 3] {
+    let y = yaw_deg.to_radians();
     [-y.cos(), 0.0, -y.sin()]
 }
 
-/// Follow me: the line's place, `distance` along the eased view from the eye. The pitch is followed at 0.6 (up to
-/// 40°), so looking down a dive or up a climb keeps it on screen.
-fn follow_at(eye: [f64; 3], yaw: f32, pitch: f32, cfg: &Cfg) -> [f64; 3] {
-    let v = dir(yaw, (pitch * 0.6).clamp(-40.0, 40.0));
-    let k = cfg.world_distance;
-    [eye[0] + v[0] * k, eye[1] + v[1] * k + cfg.world_height - 0.5, eye[2] + v[2] * k]
+/// How a line faces: its right and its up (both unit, square to each other).
+#[derive(Clone, Copy)]
+struct Facing {
+    right: [f64; 3],
+    up: [f64; 3],
+}
+
+impl Facing {
+    /// Square-on to a view along `yaw` and `pitch` (degrees, the game's).
+    fn view(yaw: f64, pitch: f64) -> Facing {
+        let (f, p) = (dir(yaw, 0.0), pitch.to_radians());
+        // Looking down (pitch > 0) the top leans away along the view, so the line stays square to it.
+        Facing { right: right_of(yaw), up: [p.sin() * f[0], p.cos(), p.sin() * f[2]] }
+    }
+
+    /// `p` moved `x` along the right and `y` along the up.
+    fn at(&self, p: [f64; 3], x: f64, y: f64) -> [f64; 3] {
+        [p[0] + self.right[0] * x + self.up[0] * y, p[1] + self.right[1] * x + self.up[1] * y, p[2] + self.right[2] * x + self.up[2] * y]
+    }
+
+    /// The text pose for a mesh `s` blocks a font pixel: x along the right, y down the up, z out of the face.
+    fn pose(&self, s: f32) -> [f32; 12] {
+        let (r, u) = (self.right, self.up);
+        let n = [r[1] * u[2] - r[2] * u[1], r[2] * u[0] - r[0] * u[2], r[0] * u[1] - r[1] * u[0]];
+        let c = |v: f64| v as f32 * s;
+        [c(r[0]), -c(u[0]), c(n[0]), 0.0, c(r[1]), -c(u[1]), c(n[1]), 0.0, c(r[2]), -c(u[2]), c(n[2]), 0.0]
+    }
 }
 
 static GLIDE: std::sync::Mutex<crate::logic::glide::Glide> = std::sync::Mutex::new(crate::logic::glide::Glide::new());
 
-/// The camera position each frame (world draw), for the glide lead.
+/// The camera position each frame (world draw): its smoothed velocity, for the speed lead and the follow.
 pub fn track_camera(view: &WorldRenderView<'_>) {
     let pos = view.camera_entity_eye.unwrap_or(view.camera.position);
     GLIDE.lock().unwrap_or_else(|e| e.into_inner()).update(pos, crate::platform::now_ms());
 }
 
-/// How far ahead new world lyrics go now.
+/// How far ahead the Scene style puts new lines now.
 pub fn glide_lead() -> [f64; 3] {
     GLIDE.lock().unwrap_or_else(|e| e.into_inner()).lead()
 }
 
-fn styled(text: &str, rgb: u32) -> Text {
-    let mut st = crate::sunrise::TextStyle::default();
-    st.color = Some(format!("#{:06X}", rgb & 0xFF_FFFF));
-    Text::literal(text).with_style(st)
+fn velocity() -> [f64; 3] {
+    GLIDE.lock().unwrap_or_else(|e| e.into_inner()).velocity()
+}
+
+/// How much of your movement a placed line is carried along by at `speed` (blocks/s, level).
+fn follow_share(speed: f64) -> f64 {
+    ((speed - FOLLOW_START) / (FOLLOW_FULL - FOLLOW_START)).clamp(0.0, 1.0)
+}
+
+/// A cheap random number in 0..1 from `seed`.
+fn unit(seed: u64) -> f64 {
+    let h = seed.wrapping_add(0x9E37_79B9_7F4A_7C15).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    ((h ^ (h >> 31)) >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// Ahead: where a new line goes, and its size. `speed` is the level speed (blocks/s).
+fn place_ahead(eye: [f64; 3], yaw: f64, right: bool, (distance, height): (f64, f64), speed: f64, seed: u64) -> ([f64; 3], f64, f64) {
+    let base = distance.max(1.0);
+    let dist = base + (speed * SPEED_LEAD_S).min(MAX_LEAD);
+    let turn = SIDE_SPREAD * (0.65 + unit(seed) * 0.35);
+    let v = dir(yaw + if right { turn } else { -turn }, 0.0);
+    let up = height + (unit(seed ^ 0x5555) * 2.0 - 1.0) * HEIGHT_JITTER;
+    ([eye[0] + v[0] * dist, eye[1] + up, eye[2] + v[2] * dist], up, dist / base)
+}
+
+/// Sky: where a new line goes on the ring, and its size (its distance over the Ahead distance).
+fn place_sky(eye: [f64; 3], yaw: f64, step: usize, distance: f64, seed: u64) -> ([f64; 3], f64) {
+    let turn = [0.0, 1.0, -1.0][step % 3] * SKY_SPREAD + (unit(seed) * 2.0 - 1.0) * SKY_JITTER;
+    let v = dir(yaw + turn, 0.0);
+    let at = [eye[0] + v[0] * SKY_RADIUS, eye[1] + SKY_HEIGHT, eye[2] + v[2] * SKY_RADIUS];
+    (at, SKY_RADIUS.hypot(SKY_HEIGHT) / distance.max(1.0))
+}
+
+/// Sky: square-on to the eye, leaning back by the angle it is seen up at. `mid` is the middle of the line.
+fn sky_facing(eye: [f64; 3], mid: [f64; 3]) -> Facing {
+    let (dx, dy, dz) = (mid[0] - eye[0], mid[1] - eye[1], mid[2] - eye[2]);
+    let flat = dx.hypot(dz);
+    if flat < 1e-4 {
+        return Facing::view(0.0, 0.0);
+    }
+    let yaw = (-dx).atan2(dz).to_degrees();
+    // Seen up at `a`, the line faces down at you: the view's pitch is -a.
+    Facing::view(yaw, -dy.atan2(flat).to_degrees())
 }
 
 /// One world label from a retained mesh (the 0.1 ms frame budget): `text` laid out once, white and full bright, then
-/// tinted `argb` each frame, so colours and fades still change per frame. Placed as a name tag is (its top 0.5 above
-/// `at`, a name tag's size), upright and facing the camera's yaw. `centre` centres it on `at`; otherwise `at` is its
-/// left end. False when there is no mesh yet (the caller draws the name tag instead).
+/// tinted `argb` each frame, so colours and fades still change per frame. Placed as a name tag is (its top 0.5 times
+/// the scale up from `at`, a name tag's size times `scale`), facing `f`. `centre` centres it on `at`; otherwise `at` is
+/// its left end. False when there is no mesh yet.
 #[allow(clippy::too_many_arguments)]
-fn mesh_tag(d: &mut dyn WorldDrawContext, at: [f64; 3], right: [f64; 3], scale: f64, text: &str, centre: bool, see_through: bool, backdrop: bool, argb: u32) -> bool {
-    let s = 0.025 * scale as f32;
-    let (rx, rz) = (right[0] as f32, right[2] as f32);
-    let pose = [rx * s, 0.0, -rz * s, 0.0, 0.0, -s, 0.0, 0.0, rz * s, 0.0, rx * s, 0.0];
-    let origin = [at[0], at[1] + 0.5 * scale, at[2]];
+fn mesh_tag(d: &mut dyn WorldDrawContext, at: [f64; 3], f: &Facing, scale: f64, text: &str, centre: bool, see_through: bool, backdrop: bool, argb: u32) -> bool {
     // A single glyph (the animated styles draw lines glyph by glyph): the glyph cache, with no key string to build.
     let mut it = text.chars();
     if let (Some(c), None, false, false) = (it.next(), it.next(), centre, backdrop) {
         let k = glyph_key(c, see_through);
-        return glyph_tag(d, super::meshes::glyphs(&[k])[0], k, at, right, scale, argb);
+        return glyph_tag(d, super::meshes::glyphs(&[k])[0], k, at, f, scale, argb);
     }
     let key = format!("n{}{}{}|{text}", centre as u8, see_through as u8, backdrop as u8);
     let width = |d: &dyn WorldDrawContext| if centre { d.text_width(&Text::literal(text)) } else { 0.0 };
@@ -176,7 +254,7 @@ fn mesh_tag(d: &mut dyn WorldDrawContext, at: [f64; 3], right: [f64; 3], scale: 
     };
     let Some(mesh) = super::meshes::get(&key, || Text::literal(text), options) else { return false };
     crate::perf_count(1);
-    if d.draw_text_mesh(mesh, origin, pose, argb).is_ok() {
+    if d.draw_text_mesh(mesh, f.at(at, 0.0, 0.5 * scale), f.pose(0.025 * scale as f32), argb).is_ok() {
         return true;
     }
     super::meshes::forget(&key);
@@ -190,21 +268,18 @@ fn glyph_key(c: char, see_through: bool) -> (char, super::meshes::Glyph) {
 
 /// One glyph from its cached mesh (looked up for the whole row at once), its left end at `at`. False when the mesh is
 /// not made yet.
-fn glyph_tag(d: &mut dyn WorldDrawContext, mesh: Option<crate::sunrise::TextMeshRef>, k: (char, super::meshes::Glyph), at: [f64; 3], right: [f64; 3], scale: f64, argb: u32) -> bool {
+fn glyph_tag(d: &mut dyn WorldDrawContext, mesh: Option<crate::sunrise::TextMeshRef>, k: (char, super::meshes::Glyph), at: [f64; 3], f: &Facing, scale: f64, argb: u32) -> bool {
     let Some(mesh) = mesh else { return false };
-    let s = 0.025 * scale as f32;
-    let (rx, rz) = (right[0] as f32, right[2] as f32);
-    let pose = [rx * s, 0.0, -rz * s, 0.0, 0.0, -s, 0.0, 0.0, rz * s, 0.0, rx * s, 0.0];
     crate::perf_count(1);
-    if d.draw_text_mesh(mesh, [at[0], at[1] + 0.5 * scale, at[2]], pose, argb).is_ok() {
+    if d.draw_text_mesh(mesh, f.at(at, 0.0, 0.5 * scale), f.pose(0.025 * scale as f32), argb).is_ok() {
         return true;
     }
     super::meshes::forget_glyph(k);
     false
 }
 
-/// Follow me under `SUNNYLYRICS_PERF`: every 2 s the game log gets the player's top speed and the line's distance from
-/// the eye and angle off the view centre (min..max), the evidence that it keeps its place at any speed.
+/// Under `SUNNYLYRICS_PERF`: every 2 s the game log gets the player's top speed and the line's distance from the eye
+/// and angle off the view centre (min..max), the evidence of where it sits and how it follows.
 struct Probe {
     since: i64,
     last: Option<([f64; 3], i64)>,
@@ -213,45 +288,6 @@ struct Probe {
     off: (f64, f64),
 }
 static PROBE: Mutex<Probe> = Mutex::new(Probe { since: 0, last: None, speed: 0.0, dist: (f64::MAX, 0.0), off: (f64::MAX, 0.0) });
-
-/// Once a client tick: how much of each offset the last frame asked about is clear of blocks, by rays from the eye
-/// to the label's middle and to points 1.3 m to each side (a line is about 3 m wide), on the shapes the third-person
-/// camera stops on (glass and bars let it through). A hit pulls the label in to 0.6 m before the block, at least
-/// 0.8 m from the eye; an unloaded column counts as clear.
-pub fn clear_tick(host: &dyn ClientHost) {
-    let (eye, rays) = {
-        let w = WORLD.lock().unwrap_or_else(|e| e.into_inner());
-        (w.ray_eye, w.rays.clone())
-    };
-    if rays.is_empty() {
-        return;
-    }
-    let Some(level) = host.level(host.dimension()) else { return };
-    let share = |o: [f64; 3]| -> f64 {
-        let len = (o[0] * o[0] + o[1] * o[1] + o[2] * o[2]).sqrt();
-        if len < 1e-6 {
-            return 1.0;
-        }
-        let to = [eye[0] + o[0] * (len + 0.6) / len, eye[1] + o[1] * (len + 0.6) / len, eye[2] + o[2] * (len + 0.6) / len];
-        match level.clip(host, eye, to, ClipBlock::Visual, ClipFluid::None, CollisionContext::Empty) {
-            Ok(ClipOutcome::Hit(h)) if !h.miss => {
-                let d = ((h.location[0] - eye[0]).powi(2) + (h.location[1] - eye[1]).powi(2) + (h.location[2] - eye[2]).powi(2)).sqrt();
-                ((d - 0.6).max(0.8) / len).min(1.0)
-            }
-            _ => 1.0,
-        }
-    };
-    let clear: Vec<f64> = rays
-        .iter()
-        .map(|&o| {
-            let flat = (o[0] * o[0] + o[2] * o[2]).sqrt().max(1e-6);
-            let side = [-o[2] / flat * 1.3, 0.0, o[0] / flat * 1.3];
-            let ends = [[o[0] + side[0], o[1], o[2] + side[2]], [o[0] - side[0], o[1], o[2] - side[2]]];
-            ends.iter().fold(share(o), |m, &e| m.min(share(e)))
-        })
-        .collect();
-    WORLD.lock().unwrap_or_else(|e| e.into_inner()).clear = clear;
-}
 
 /// Under `SUNNYLYRICS_PERF`: world draws in the last 2 s and why they drew nothing (hidden, HUD only, no lyrics, no
 /// current line), printed every 2 s.
@@ -270,9 +306,9 @@ fn why(slot: usize, now: i64) {
     }
 }
 
-fn follow_probe(eye: [f64; 3], at: [f64; 3], yaw: f32, pitch: f32, now: i64) {
+fn place_probe(eye: [f64; 3], mid: [f64; 3], yaw: f64, pitch: f64, now: i64) {
     let mut p = PROBE.lock().unwrap_or_else(|e| e.into_inner());
-    let d = [at[0] - eye[0], at[1] + 0.5 - eye[1], at[2] - eye[2]];
+    let d = [mid[0] - eye[0], mid[1] - eye[1], mid[2] - eye[2]];
     let dist = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
     let f = dir(yaw, pitch);
     let off = ((d[0] * f[0] + d[1] * f[1] + d[2] * f[2]) / dist.max(1e-9)).clamp(-1.0, 1.0).acos().to_degrees();
@@ -304,290 +340,230 @@ fn argb(rgb: u32, alpha: u8) -> u32 {
 pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg, snap: &Snap, visible: bool) {
     let mut w = WORLD.lock().unwrap_or_else(|e| e.into_inner());
     let now = crate::platform::now_ms();
-    let dt = if w.last_frame == 0 { 0.0 } else { (now - w.last_frame).clamp(0, 250) as f32 };
+    let dt_s = if w.last_frame == 0 { 0.0 } else { (now - w.last_frame).clamp(0, 250) as f64 / 1000.0 };
     w.last_frame = now;
     if w.epoch != snap.epoch {
         w.epoch = snap.epoch;
-        w.labels.clear();
+        w.line = None;
         w.index = None;
     }
     if crate::perf_on() {
         why(0, now);
     }
+    let eye = view.camera_entity_eye.unwrap_or(view.camera.position);
+    let last_eye = w.last_eye.replace(eye);
     if !visible || cfg.show == Where::Hud {
         if crate::perf_on() {
             why(if visible { 2 } else { 1 }, now);
         }
         return;
     }
-    let eye = view.camera_entity_eye.unwrap_or(view.camera.position);
-    let (cam_yaw, cam_pitch) = (view.camera.yaw, view.camera.pitch);
-    let place = cfg.placement;
-    // Follow me and In the sky: the view eased by time (the short way round).
-    let k = ease_k(dt, FOLLOW_TAU_MS);
-    let yaw = w.yaw.map_or(cam_yaw, |y| ease_angle(y, cam_yaw, k));
-    w.pitch = if w.yaw.is_some() { w.pitch + (cam_pitch - w.pitch) * k } else { cam_pitch };
-    w.yaw = Some(yaw);
-    let sky_yaw = w.sky_yaw.map_or(cam_yaw, |y| ease_angle(y, cam_yaw, ease_k(dt, SKY_TAU_MS)));
-    w.sky_yaw = Some(sky_yaw);
-
+    let (cam_yaw, cam_pitch) = (view.camera.yaw as f64, view.camera.pitch as f64);
     let Status::Ready(track) = &snap.status else {
         if crate::perf_on() {
             why(3, now);
         }
-        w.labels.clear();
+        w.line = None;
         return;
     };
     let idx = track.line_at(snap.lyric_time);
-    if crate::perf_on() && !w.labels.iter().any(|l| l.current) && idx.is_none_or(|i| track.lines[i].text.is_empty()) {
+    if crate::perf_on() && w.line.is_none() && idx.is_none_or(|i| track.lines[i].text.is_empty()) {
         why(4, now);
         WHY_T.store(snap.lyric_time, std::sync::atomic::Ordering::Relaxed);
     }
+    let vel = velocity();
+    let speed = vel[0].hypot(vel[2]);
+    // A new line: placed afresh, the last one gone (one line at a time).
     if idx != w.index {
         w.index = idx;
-        for l in &mut w.labels {
-            l.current = false;
-        }
+        w.line = None;
         if let Some(i) = idx
             && !track.lines[i].text.is_empty()
         {
-            let at = sung_at(eye, cam_yaw, cfg);
-            // Pulled in to stay in front of a wall (the share the tick found for this direction).
-            let f = if place == Placement::Sung { w.clear.first().copied().unwrap_or(1.0) } else { 1.0 };
-            let at = [eye[0] + (at[0] - eye[0]) * f, at[1], eye[2] + (at[2] - eye[2]) * f];
-            let rows = split(&track.lines[i].text);
-            // The older lines move up by the new line's height, so they stack above it instead of under it.
-            let room = rows.len() as f64 * ROW_GAP + 0.08;
-            for l in &mut w.labels {
-                l.lift_to += room;
+            let seed = (track.lines[i].time_ms as u64).wrapping_mul(31) ^ snap.epoch;
+            let rows = wrap(&track.lines[i].text, text_px);
+            let (at, scale, sky) = match cfg.placement {
+                Placement::Sky => {
+                    let step = w.sky_step;
+                    w.sky_step = (step + 1) % 3;
+                    let (at, k) = place_sky(eye, cam_yaw, step, cfg.world_distance, seed);
+                    (at, k, true)
+                }
+                Placement::Ahead => {
+                    w.right_next = !w.right_next;
+                    let (at, up, k) = place_ahead(eye, cam_yaw, w.right_next, (cfg.world_distance, cfg.world_height), speed, seed);
+                    w.above_eye = up;
+                    w.catching = false;
+                    (at, k, false)
+                }
+            };
+            w.glide_left = [0.0; 3];
+            w.line = Some(Line { rows, at, scale: TEXT_SCALE * cfg.text_size * scale, sky });
+        }
+    } else if let (Some(before), Some(_)) = (last_eye, w.line.as_ref()) {
+        // Moving: a teleport glides the line after you; fast travel carries it along (level only).
+        let moved = [eye[0] - before[0], eye[1] - before[1], eye[2] - before[2]];
+        let jump = (moved[0] * moved[0] + moved[1] * moved[1] + moved[2] * moved[2]).sqrt();
+        let expected = (vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]).sqrt() * dt_s;
+        if jump >= TELEPORT_MIN && jump > expected * 3.0 {
+            for (g, m) in w.glide_left.iter_mut().zip(moved) {
+                *g += m;
             }
-            // Ring around me: the new line ahead, the older ones a step further left each.
-            for (k, l) in w.labels.iter_mut().rev().enumerate() {
-                l.ang_to = cam_yaw - (k + 1) as f32 * RING_STEP;
+        } else {
+            let k = follow_share(speed);
+            if let Some(l) = w.line.as_mut() {
+                l.at[0] += moved[0] * k;
+                l.at[2] += moved[2] * k;
             }
-            w.labels.push(Label { rows, at, age: 0.0, current: true, lift: 0.0, lift_to: 0.0, ang: cam_yaw, ang_to: cam_yaw, frac: 1.0 });
         }
-    }
-    // Age the old lines while the song plays; drop the faded and the extras.
-    let playing = snap.playing;
-    for l in &mut w.labels {
-        if !l.current && playing {
-            l.age += dt;
+        let left = w.glide_left;
+        let left_len = (left[0] * left[0] + left[1] * left[1] + left[2] * left[2]).sqrt();
+        let step = if left_len > GLIDE_MAX { 1.0 } else { 1.0 - (-dt_s / GLIDE_TAU_S).exp() };
+        if left_len > 1e-3 {
+            if let Some(l) = w.line.as_mut() {
+                for (a, d) in l.at.iter_mut().zip(left) {
+                    *a += d * step;
+                }
+            }
+            for (g, d) in w.glide_left.iter_mut().zip(left) {
+                *g -= d * step;
+            }
+        } else {
+            w.glide_left = [0.0; 3];
         }
-        // Ease toward the room made for newer lines (about a fifth of a second).
-        l.lift += (l.lift_to - l.lift) * (dt as f64 / 60.0).min(1.0);
-        l.ang = ease_angle(l.ang, l.ang_to, ease_k(dt, RING_TAU_MS));
-    }
-    // Open air: the offsets for the tick to check, and the eased clear shares (in fast, out slowly).
-    let ease_frac = |f: f64, to: f64| f + (to - f) * ease_k(dt, if to < f { 50.0 } else { 300.0 }) as f64;
-    let lift = [0.0, 0.4, 0.0];
-    let off = |at: [f64; 3]| [at[0] - eye[0] + lift[0], at[1] - eye[1] + lift[1], at[2] - eye[2] + lift[2]];
-    let ring_r = cfg.world_distance.max(3.5) + 1.0;
-    let ring_at = |ang: f32| {
-        let v = dir(ang, 0.0);
-        [eye[0] + v[0] * ring_r, eye[1] + cfg.world_height - 0.5, eye[2] + v[2] * ring_r]
-    };
-    let rays: Vec<[f64; 3]> = match place {
-        Placement::Follow => vec![off(follow_at(eye, yaw, w.pitch, cfg))],
-        Placement::Sung => vec![off(sung_at(eye, cam_yaw, cfg))],
-        Placement::Ring => w.labels.iter().map(|l| off(ring_at(l.ang))).collect(),
-        Placement::Sky => Vec::new(),
-    };
-    let clear = if w.clear.len() == rays.len() { w.clear.clone() } else { vec![1.0; rays.len()] };
-    w.follow_frac = if place == Placement::Follow { ease_frac(w.follow_frac, clear[0]) } else { 1.0 };
-    if place == Placement::Ring {
-        for (l, c) in w.labels.iter_mut().zip(&clear) {
-            l.frac = ease_frac(l.frac, *c);
+        // Ahead: the height follows you up and down past a dead zone, and settles back while you stand still.
+        let (above, mut catching) = (w.above_eye, w.catching);
+        if let Some(l) = w.line.as_mut()
+            && !l.sky
+        {
+            let belongs = eye[1] + above;
+            let off = l.at[1] - belongs;
+            if off.abs() > DEAD_ZONE {
+                catching = true;
+            }
+            if catching {
+                let y = (belongs + off * (-CATCH_RATE * dt_s).exp()).clamp(belongs - DEAD_ZONE, belongs + DEAD_ZONE);
+                l.at[1] = y;
+                if (y - belongs).abs() < 0.05 && vel[1].abs() < 4.0 {
+                    l.at[1] = belongs;
+                    catching = false;
+                }
+            } else if vel[1].abs() < 0.5 && off.abs() > SETTLE_FROM {
+                l.at[1] -= off * (1.0 - (-SETTLE_RATE * dt_s).exp());
+            }
         }
+        w.catching = catching;
     }
-    w.ray_eye = eye;
-    w.rays = rays;
-    // In the sky an older line rises a 20× line-height and soon meets the top of the view: it fades faster.
-    let fade_ms = match place {
-        Placement::Ring => RING_FADE_MS,
-        Placement::Sky => SKY_FADE_MS,
-        _ => FADE_MS,
-    };
-    w.labels.retain(|l| l.current || l.age < fade_ms);
-    while w.labels.len() > MAX_LABELS {
-        w.labels.remove(0);
-    }
+    let Some(line) = w.line.as_ref() else { return };
+
     // Styles (spec 06): glyph colours, words that move on their own, drift, tilt.
     let animated = cfg.style.animated();
     let pal = super::hud::palette(cfg, snap);
     let secs = snap.lyric_time as f64 / 1000.0;
     let tau = std::f64::consts::TAU;
-    let cam_right = right_of(cam_yaw);
-    let (cam_pos, cam_fwd) = (view.camera.position, dir(cam_yaw, 0.0));
-    let sky = dir(sky_yaw, 0.0);
-    let sky_at = [eye[0] + sky[0] * SKY_AHEAD, eye[1] + SKY_UP, eye[2] + sky[2] * SKY_AHEAD];
-    // The current line's fill and active word.
-    let (fill_chars, line_len) = match idx {
-        Some(i) => {
-            let line = &track.lines[i];
-            let next = track.lines.get(i + 1).map(|l| l.time_ms);
-            let n = line.text.chars().count();
-            (crate::logic::karaoke::fill(line, next, snap.word_time) * n as f32, n)
-        }
-        None => (0.0, 0),
+    let sc = line.scale;
+    let n = line.rows.len();
+    let row_gap = ROW_PX * 0.025 * sc;
+    // The line's middle (its top is 0.5 over `at`).
+    let mid = [line.at[0], line.at[1] + 0.5 - row_gap * n as f64 / 2.0, line.at[2]];
+    let f = if line.sky { sky_facing(eye, mid) } else { Facing::view(cam_yaw, cam_pitch) };
+    // Drift: a slow sway and bob of the whole line.
+    let pos = if animated {
+        let sway = 0.06 * sc * (secs * tau / 5.1).sin();
+        let bob = 0.04 * sc * (secs * tau / 3.7).sin();
+        f.at(line.at, sway, bob)
+    } else {
+        line.at
     };
-    let _ = line_len;
-    let now_w = now;
-    let mut active_pos = None;
-    let word_state = (w.word, w.word_since);
-    let mut new_word = word_state;
-    for l in &w.labels {
-        // Where, facing which way, and how big (times a name tag).
-        let fade = (l.age / fade_ms).clamp(0.0, 1.0);
-        let old_alpha = (200.0 * (1.0 - fade) + 26.0 * fade) as u8;
-        let (pos, right, sc) = match place {
-            Placement::Sung if l.current => (l.at, cam_right, 1.0),
-            Placement::Sung => ([l.at[0], l.at[1] + RISE_PER_S * l.age as f64 / 1000.0 + l.lift, l.at[2]], cam_right, 1.0),
-            Placement::Follow if l.current => {
-                let at = follow_at(eye, yaw, w.pitch, cfg);
-                let f = w.follow_frac;
-                let at = [eye[0] + (at[0] - eye[0]) * f, eye[1] + (at[1] - eye[1]) * f, eye[2] + (at[2] - eye[2]) * f];
-                if crate::perf_on() {
-                    follow_probe(eye, at, cam_yaw, cam_pitch, now);
-                }
-                // Pulled in before a wall, it shrinks with the distance, so it looks the same size and stays whole.
-                (at, cam_right, f.max(0.15))
-            }
-            Placement::Follow => continue,
-            Placement::Sky => ([sky_at[0], sky_at[1] + l.lift * SKY_SCALE, sky_at[2]], cam_right, SKY_SCALE),
-            Placement::Ring => {
-                // A line is about 3-4 m wide: at 4.5 m and 65° apart, neighbours do not overlap.
-                let at = ring_at(l.ang);
-                let at = [eye[0] + (at[0] - eye[0]) * l.frac, at[1], eye[2] + (at[2] - eye[2]) * l.frac];
-                (at, right_of(l.ang), l.frac.max(0.15))
-            }
-        };
-        let (base_rgb, alpha) = if l.current { (cfg.highlight, 255u8) } else { (cfg.text, old_alpha) };
-        // Only meshes scale: a big line waits a frame for its mesh rather than flash up name-tag size.
-        let small = sc == 1.0;
-        // The sky is far off: hills and trees must not hide it.
-        let sky_through = place == Placement::Sky;
-        // Drift: a slow sway and bob of the whole line.
-        let pos = if animated {
-            let sway = 0.06 * sc * (secs * tau / 5.1).sin();
-            let bob = 0.04 * sc * (secs * tau / 3.7).sin();
-            [pos[0] + right[0] * sway, pos[1] + bob, pos[2] + right[2] * sway]
-        } else {
-            pos
-        };
-        if l.current {
-            active_pos = Some(pos);
+    if crate::perf_on() {
+        place_probe(eye, mid, cam_yaw, cam_pitch, now);
+    }
+    // Behind the camera (over 100° off the view): no draws.
+    let cam_pos = view.camera.position;
+    let cam_fwd = dir(cam_yaw, 0.0);
+    let to = [mid[0] - cam_pos[0], 0.0, mid[2] - cam_pos[2]];
+    let flat = (to[0] * to[0] + to[2] * to[2]).sqrt();
+    let behind = flat > 1.0 && (to[0] * cam_fwd[0] + to[2] * cam_fwd[2]) / flat < BEHIND_COS;
+    // Where the notes rise from (spec 06 "Notes").
+    *NOTES_AT.lock().unwrap_or_else(|e| e.into_inner()) = if animated && snap.playing { Some((mid, now)) } else { None };
+    if behind {
+        return;
+    }
+    // The current line's fill and active word.
+    let fill_chars = match idx {
+        Some(i) => {
+            let l = &track.lines[i];
+            let next = track.lines.get(i + 1).map(|l| l.time_ms);
+            crate::logic::karaoke::fill(l, next, snap.word_time) * l.text.chars().count() as f32
         }
-        // Behind the camera (over 100° off the view, which leaves the widest field of view and a line's half-width
-        // in): no draws. Ring around me keeps lines 65° apart all round, so this halves its glyph draws.
-        let to = [pos[0] - cam_pos[0], 0.0, pos[2] - cam_pos[2]];
-        let flat = (to[0] * to[0] + to[2] * to[2]).sqrt();
-        if flat > 1.0 && (to[0] * cam_fwd[0] + to[2] * cam_fwd[2]) / flat < BEHIND_COS {
+        None => 0.0,
+    };
+    let (base_rgb, alpha) = (cfg.highlight, 255u8);
+    let st = cfg.see_through;
+    let bg = cfg.world_backdrop && !animated;
+    let mut new_word = (w.word, w.word_since);
+    let mut char_base = 0usize;
+    for (r, row) in line.rows.iter().enumerate() {
+        // Row r's top is r rows down from the line's top; a mesh's top sits 0.5 × the scale over its point.
+        let y = 0.5 - 0.5 * sc - r as f64 * row_gap;
+        if !animated {
+            let _ = mesh_tag(d, f.at(pos, 0.0, y), &f, sc, row, true, st, bg, argb(base_rgb, alpha));
+            char_base += row.chars().count() + 1;
             continue;
         }
-        let n = l.rows.len();
-        let mut char_base = 0usize;
-        for (r, row) in l.rows.iter().enumerate() {
-            let y = pos[1] + (n - 1 - r) as f64 * ROW_GAP * sc;
-            // Styled modes never get the name-tag box (one box per word looked bad); Classic follows the setting.
-            let opts = NameTagOptions::new(l.current && cfg.see_through, cfg.world_backdrop && !animated, 0xFF).with_faded_alpha(alpha).with_exact_light();
-            let (st, bg) = ((l.current && cfg.see_through) || sky_through, cfg.world_backdrop && !animated);
-            if !animated {
-                if !mesh_tag(d, [pos[0], y, pos[2]], right, sc, row, true, st, bg, argb(base_rgb, alpha)) && small {
-                    let _ = d.name_tag([pos[0], y, pos[2]], &styled(row, base_rgb), opts);
-                }
-                continue;
-            }
-            let row_chars: Vec<char> = row.chars().collect();
-            let total = row_chars.len().max(1);
-            // Sung glyphs (for older lines: all of them).
-            let sung_in_row = if l.current { (fill_chars - char_base as f32).clamp(0.0, total as f32) } else { total as f32 };
-            let colour_of = |j: usize| -> u32 {
-                let (sung_c, unsung_c, _) = crate::logic::style::glyph_colours(cfg.style, &pal, char_base + j, total, secs as f32, cfg.text, cfg.highlight);
-                let part = (sung_in_row - j as f32).clamp(0.0, 1.0);
-                crate::logic::style::lerp(unsung_c, sung_c, part)
-            };
-            let spans = crate::logic::style::words(row);
-            let active = if l.current { crate::logic::style::active_word(&spans, sung_in_row) } else { None };
-            if l.current {
-                let key = (w.index, r, active);
-                if new_word.0 != Some(key) {
-                    new_word = (Some(key), now_w);
-                }
-            }
-            let age = (now_w - new_word.1) as f32;
-            match super::hud::known_widths(row) {
-                // One label per word, laid out along the camera's right, so the sung word can bob on its own.
-                Some(widths) => {
-                    let row_w: f32 = widths.iter().sum();
-                    // Right to left: the first word sits at the right end.
-                    let side = if crate::logic::style::rtl(row) { -1.0 } else { 1.0 };
-                    let whole = crate::logic::style::whole_row(row);
-                    let tilt = 0.03 * (secs * tau / 7.0).sin();
-                    // Every glyph mesh of the row under one cache lock.
-                    let row_meshes = if whole || side < 0.0 { Vec::new() } else { super::meshes::glyphs(&row_chars.iter().map(|&c| glyph_key(c, st)).collect::<Vec<_>>()) };
-                    for (k, &(s0, s1)) in spans.iter().enumerate() {
-                        let before: f32 = widths[..s0].iter().sum();
-                        let ww: f32 = widths[s0..s1].iter().sum();
-                        let u = side * ((before + ww / 2.0 - row_w / 2.0) * 0.025) as f64 * sc;
-                        let lift = if active == Some(k) { 0.08 * sc * crate::logic::style::bounce(age) as f64 / 3.0 } else { 0.0 };
-                        let at = [pos[0] + right[0] * u, y + u * tilt + lift, pos[2] + right[2] * u];
-                        // A word in a shaping script or with marks is one span (the game shapes within a span's run),
-                        // coloured as its middle; others colour glyph by glyph.
-                        // From meshes: a whole word (shaping scripts, right-to-left rows) in its middle colour, other
-                        // words glyph by glyph from the word's left end, each glyph's mesh shared by every line.
-                        let word: String = row_chars[s0..s1].iter().collect();
-                        let drawn = if whole || side < 0.0 {
-                            mesh_tag(d, at, right, sc, &word, true, st, false, argb(colour_of((s0 + s1) / 2), alpha)) || !small
-                        } else {
-                            let mut x = -(ww as f64) / 2.0;
-                            for j in s0..s1 {
-                                let w = widths[j] as f64;
-                                let g = [at[0] + right[0] * x * 0.025 * sc, at[1], at[2] + right[2] * x * 0.025 * sc];
-                                if !glyph_tag(d, row_meshes[j], glyph_key(row_chars[j], st), g, right, sc, argb(colour_of(j), alpha)) && small {
-                                    // Not made yet: this glyph as a name tag, centred where its mesh will be.
-                                    let mid = [g[0] + right[0] * w * 0.0125, g[1], g[2] + right[2] * w * 0.0125];
-                                    let _ = d.name_tag(mid, &styled(&row_chars[j].to_string(), colour_of(j)), opts);
-                                }
-                                x += w;
-                            }
-                            true
-                        };
-                        if drawn {
-                            continue;
-                        }
-                        let text = if whole {
-                            styled(&word, colour_of((s0 + s1) / 2))
-                        } else {
-                            let mut text = Text::literal("");
-                            for j in s0..s1 {
-                                text = text.append(styled(&row_chars[j].to_string(), colour_of(j)));
-                            }
-                            text
-                        };
-                        let _ = d.name_tag(at, &text, opts);
-                    }
-                }
-                // Widths unknown yet (no HUD frame): the whole row, coloured glyph by glyph (name-tag size only).
-                None if !small => {}
-                None if crate::logic::style::whole_row(row) => {
-                    let _ = d.name_tag([pos[0], y, pos[2]], &styled(row, colour_of(total / 2)), opts);
-                }
-                None => {
-                    let mut text = Text::literal("");
-                    for (j, c) in row_chars.iter().enumerate() {
-                        text = text.append(styled(&c.to_string(), colour_of(j)));
-                    }
-                    let _ = d.name_tag([pos[0], y, pos[2]], &text, opts);
-                }
-            }
-            char_base += total + 1;
+        let row_chars: Vec<char> = row.chars().collect();
+        let total = row_chars.len().max(1);
+        let sung_in_row = (fill_chars - char_base as f32).clamp(0.0, total as f32);
+        let colour_of = |j: usize| -> u32 {
+            let (sung_c, unsung_c, _) = crate::logic::style::glyph_colours(cfg.style, &pal, char_base + j, total, secs as f32, cfg.text, cfg.highlight);
+            let part = (sung_in_row - j as f32).clamp(0.0, 1.0);
+            crate::logic::style::lerp(unsung_c, sung_c, part)
+        };
+        let spans = crate::logic::style::words(row);
+        let active = crate::logic::style::active_word(&spans, sung_in_row);
+        let key = (w.index, r, active);
+        if new_word.0 != Some(key) {
+            new_word = (Some(key), now);
         }
+        let age = (now - new_word.1) as f32;
+        let Some(widths) = super::hud::known_widths(row) else {
+            // Widths not measured yet (the first frames): the whole row in its middle colour.
+            let _ = mesh_tag(d, f.at(pos, 0.0, y), &f, sc, row, true, st, false, argb(colour_of(total / 2), alpha));
+            char_base += total + 1;
+            continue;
+        };
+        // One piece per word, laid out along the line's right, so the sung word can bob on its own.
+        let row_w: f32 = widths.iter().sum();
+        // Right to left: the first word sits at the right end.
+        let side = if crate::logic::style::rtl(row) { -1.0 } else { 1.0 };
+        let whole = crate::logic::style::whole_row(row);
+        let tilt = 0.03 * (secs * tau / 7.0).sin();
+        // Every glyph mesh of the row under one cache lock.
+        let row_meshes = if whole || side < 0.0 { Vec::new() } else { super::meshes::glyphs(&row_chars.iter().map(|&c| glyph_key(c, st)).collect::<Vec<_>>()) };
+        for (k, &(s0, s1)) in spans.iter().enumerate() {
+            let before: f32 = widths[..s0].iter().sum();
+            let ww: f32 = widths[s0..s1].iter().sum();
+            let u = side * ((before + ww / 2.0 - row_w / 2.0) * 0.025) as f64 * sc;
+            let lift = if active == Some(k) { 0.08 * sc * crate::logic::style::bounce(age) as f64 / 3.0 } else { 0.0 };
+            let at = f.at(pos, u, y + u * tilt + lift);
+            // A whole word (shaping scripts, right-to-left rows) in its middle colour; other words glyph by glyph
+            // from the word's left end, each glyph's mesh shared by every line.
+            if whole || side < 0.0 {
+                let word: String = row_chars[s0..s1].iter().collect();
+                let _ = mesh_tag(d, at, &f, sc, &word, true, st, false, argb(colour_of((s0 + s1) / 2), alpha));
+            } else {
+                let mut x = -(ww as f64) / 2.0;
+                for j in s0..s1 {
+                    let g = f.at(at, x * 0.025 * sc, 0.0);
+                    let _ = glyph_tag(d, row_meshes[j], glyph_key(row_chars[j], st), g, &f, sc, argb(colour_of(j), alpha));
+                    x += widths[j] as f64;
+                }
+            }
+        }
+        char_base += total + 1;
     }
     w.word = new_word.0;
     w.word_since = new_word.1;
-    // Where the notes rise from (spec 06 "Notes").
-    *NOTES_AT.lock().unwrap_or_else(|e| e.into_inner()) = if animated && snap.playing { active_pos.map(|p| (p, now)) } else { None };
 }
 
 /// The current line's position for the note particles and when the world draw last wrote it, read by the client tick.
@@ -624,42 +600,69 @@ mod tests {
     use super::*;
 
     #[test]
-    fn splits_long_lines() {
-        assert_eq!(split("short"), vec!["short".to_string()]);
-        let rows = split("this is a rather long lyric line that goes on and on");
-        assert_eq!(rows.len(), 2);
-        assert!(rows.iter().all(|r| r.len() < 35));
+    fn wraps_at_the_row_width() {
+        let px = |s: &str| s.chars().count() as f32 * 6.0;
+        assert_eq!(wrap("short", px), vec!["short".to_string()]);
+        let rows = wrap("She said she didn't have no man to call her own", px);
+        assert!(rows.len() >= 3, "{rows:?}");
+        assert!(rows.iter().all(|r| px(r) <= WRAP_PX), "{rows:?}");
+        assert_eq!(rows.join(" "), "She said she didn't have no man to call her own");
     }
 
-    /// Follow me eases by time: a 90° turn ends in the same place at 30 or 240 frames a second, and is all but done
-    /// in a third of a second.
+    /// Ahead: a line 15 m out at the speed of a walk, 2.5 ± 0.6 m above the eye, 32.5-50° to the side asked for.
     #[test]
-    fn follow_easing_ignores_frame_rate() {
-        let run = |fps: f32| {
-            let dt = 1000.0 / fps;
-            let mut y = 0.0f32;
-            for _ in 0..(fps * 0.3) as usize {
-                y = ease_angle(y, 90.0, ease_k(dt, FOLLOW_TAU_MS));
+    fn ahead_sits_out_to_the_side() {
+        for seed in 0..50u64 {
+            for right in [true, false] {
+                let (at, up, k) = place_ahead([0.0; 3], 0.0, right, (15.0, 2.5), 4.0, seed);
+                let dist = at[0].hypot(at[2]);
+                assert!((dist - 17.0).abs() < 1e-9 && (k - 17.0 / 15.0).abs() < 1e-9, "{dist} {k}");
+                assert!((up - 2.5).abs() <= HEIGHT_JITTER + 1e-9 && (at[1] - up).abs() < 1e-12);
+                // Looking south (+z): the right is west (-x).
+                let ang = (-at[0]).atan2(at[2]).to_degrees();
+                let want = if right { 1.0 } else { -1.0 };
+                assert!(ang * want >= 32.4 && ang * want <= 50.1, "{ang}");
             }
-            y
-        };
-        let (slow, fast) = (run(30.0), run(240.0));
-        assert!((slow - fast).abs() < 0.5, "{slow} vs {fast}");
-        assert!(fast > 86.0, "{fast}");
-        // The short way round: from 350° to 10° goes up through 360°.
-        assert!(ease_angle(350.0, 10.0, 0.5) > 350.0);
+        }
     }
 
-    /// The follow direction is a unit vector, so the line sits exactly the set distance from the eye.
+    /// Sky: ahead, then right, then left, 20 m round and 14 m up.
     #[test]
-    fn follow_direction_is_unit() {
-        for (yaw, pitch) in [(0.0, 0.0), (90.0, 30.0), (-135.0, -40.0), (720.0, 10.0)] {
-            let v = dir(yaw, pitch);
-            let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-            assert!((len - 1.0).abs() < 1e-9);
+    fn sky_goes_ahead_right_left() {
+        let angs: Vec<f64> = (0..3)
+            .map(|s| {
+                let (at, k) = place_sky([0.0; 3], 0.0, s, 15.0, 7);
+                assert!((at[0].hypot(at[2]) - SKY_RADIUS).abs() < 1e-9 && at[1] == SKY_HEIGHT);
+                assert!((k - SKY_RADIUS.hypot(SKY_HEIGHT) / 15.0).abs() < 1e-9);
+                (-at[0]).atan2(at[2]).to_degrees()
+            })
+            .collect();
+        assert!(angs[0].abs() <= SKY_JITTER + 1e-9);
+        assert!((angs[1] - SKY_SPREAD).abs() <= SKY_JITTER + 1e-9 && (angs[2] + SKY_SPREAD).abs() <= SKY_JITTER + 1e-9, "{angs:?}");
+    }
+
+    /// Carried along only past walking speed, fully at 20 blocks/s.
+    #[test]
+    fn follows_only_when_fast() {
+        assert_eq!(follow_share(5.6), 0.0);
+        assert!(follow_share(13.5) > 0.4 && follow_share(13.5) < 0.6);
+        assert_eq!(follow_share(25.0), 1.0);
+    }
+
+    /// The facing is square: right and up are unit and at right angles at any view; a sky line seen up at 35° leans
+    /// back to face the eye.
+    #[test]
+    fn facing_is_square() {
+        for (yaw, pitch) in [(0.0, 0.0), (90.0, 30.0), (-135.0, -40.0), (720.0, 80.0)] {
+            let f = Facing::view(yaw, pitch);
+            let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+            assert!((dot(f.right, f.right) - 1.0).abs() < 1e-9 && (dot(f.up, f.up) - 1.0).abs() < 1e-9 && dot(f.right, f.up).abs() < 1e-9);
+            // Square to the view.
+            assert!(dot(f.up, dir(yaw, pitch)).abs() < 1e-9);
         }
-        // Yaw 0 looks south (+z); a right vector is level and square to it.
-        let (v, r) = (dir(0.0, 0.0), right_of(0.0));
-        assert!(v[2] > 0.99 && (v[0] * r[0] + v[2] * r[2]).abs() < 1e-9 && r[1] == 0.0);
+        let f = sky_facing([0.0; 3], [0.0, 14.0, 20.0]);
+        let to = [0.0, 14.0 / 20f64.hypot(14.0), 20.0 / 20f64.hypot(14.0)];
+        assert!((f.up[0] * to[0] + f.up[1] * to[1] + f.up[2] * to[2]).abs() < 1e-9);
+        assert!(f.up[2] < 0.0, "leans back, top toward the eye");
     }
 }
