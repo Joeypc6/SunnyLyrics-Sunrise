@@ -30,7 +30,7 @@ on your HUD and floating in the world around you.
 
 ## Verification
 
-One matched Windows run at 120 FPS added 0.204 ms to client tick plus render while idle and 0.146 ms while walking and turning. Integrated server mean tick time increased by 0.038 ms idle and 0.141 ms walking. Both client results and the walking server result exceeded the 0.1 ms budget. The run did not establish which hitches came from Sunny Lyrics.
+Measured 2026-12-06 on the released v0.1.2 (Sunrise Dev 814d486, Windows, 120 FPS): inside the mod, the default setting (in the world, Ahead, Classic) costs 0.054 ms a frame, within the 0.1 ms budget. The animated styles and lyrics on the HUD and in the world at once cost up to 0.16 ms (Scene). Two matched pairs with and without the mod added 0.22 ms to the client frame idle and 0.12 ms walking; the frame rate stayed at 120 FPS.
 
 The English HUD, Scene lyrics, and panel cat interaction were verified in game. Album cover upload and the combined W-guide check with GuideME are still unverified. Launcher 1.3.11 rejected the current GuideME package in combined builds. Kopuz and Linux gameplay also remain unverified; the Spotify party player was checked in game on 2026-12-06.
 
