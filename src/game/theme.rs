@@ -24,20 +24,48 @@ pub fn argb(rgb: u32, alpha: f32) -> u32 {
     ((alpha.clamp(0.0, 1.0) * 255.0).round() as u32) << 24 | (rgb & 0xFF_FFFF)
 }
 
+/// Fill every `(rect, argb)` in order in ONE GUI draw (two triangles a rectangle): the 0.1 ms frame budget, a host
+/// call each was most of a card's cost. Falls back to one `fill` a rectangle if the group is refused.
+pub fn fills(d: &mut dyn DrawContext, rects: &[([f32; 4], u32)]) {
+    let mut tris: Vec<[GuiVertex; 3]> = Vec::with_capacity(rects.len() * 2);
+    for &([x, y, w, h], argb) in rects {
+        if w <= 0.0 || h <= 0.0 || argb >> 24 == 0 {
+            continue;
+        }
+        let v = |x: f32, y: f32| GuiVertex { pos: [x, y], argb };
+        tris.push([v(x, y), v(x + w, y), v(x + w, y + h)]);
+        tris.push([v(x, y), v(x + w, y + h), v(x, y + h)]);
+    }
+    if tris.is_empty() {
+        return;
+    }
+    if d.draw_gui(&mut |c: &mut dyn GuiCanvas| c.triangles(&tris)).is_err() {
+        for &(r, a) in rects {
+            d.fill(r, a);
+        }
+    }
+}
+
 /// A glass card: the Dawn card colour with a 1 px warm hairline and slightly cut corners, at `alpha` (0..1).
 pub fn card(d: &mut dyn DrawContext, [x, y, w, h]: [f32; 4], alpha: f32) {
     let a = alpha.clamp(0.0, 1.0);
     let fill = argb(CARD, CARD_ALPHA * a);
-    d.fill([x + 1.0, y + 1.0, w - 2.0, h - 2.0], fill);
     let edge = argb(STROKE, 0.22 * a);
-    d.fill([x + 2.0, y, w - 4.0, 1.0], edge);
-    d.fill([x + 2.0, y + h - 1.0, w - 4.0, 1.0], edge);
-    d.fill([x, y + 2.0, 1.0, h - 4.0], edge);
-    d.fill([x + w - 1.0, y + 2.0, 1.0, h - 4.0], edge);
-    // The corner pixels, so the hairline turns the corner.
-    for [cx, cy] in [[x + 1.0, y + 1.0], [x + w - 2.0, y + 1.0], [x + 1.0, y + h - 2.0], [x + w - 2.0, y + h - 2.0]] {
-        d.fill([cx, cy, 1.0, 1.0], edge);
-    }
+    fills(
+        d,
+        &[
+            ([x + 1.0, y + 1.0, w - 2.0, h - 2.0], fill),
+            ([x + 2.0, y, w - 4.0, 1.0], edge),
+            ([x + 2.0, y + h - 1.0, w - 4.0, 1.0], edge),
+            ([x, y + 2.0, 1.0, h - 4.0], edge),
+            ([x + w - 1.0, y + 2.0, 1.0, h - 4.0], edge),
+            // The corner pixels, so the hairline turns the corner.
+            ([x + 1.0, y + 1.0, 1.0, 1.0], edge),
+            ([x + w - 2.0, y + 1.0, 1.0, 1.0], edge),
+            ([x + 1.0, y + h - 2.0, 1.0, 1.0], edge),
+            ([x + w - 2.0, y + h - 2.0, 1.0, 1.0], edge),
+        ],
+    );
 }
 
 /// The sunrise sky in `rect`: the six stops as five vertical gradients.

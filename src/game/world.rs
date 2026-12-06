@@ -355,6 +355,11 @@ fn sky_facing(eye: [f64; 3], mid: [f64; 3]) -> Facing {
 /// its left end. False when there is no mesh yet.
 #[allow(clippy::too_many_arguments)]
 fn mesh_tag(d: &mut dyn WorldDrawContext, at: [f64; 3], f: &Facing, scale: f64, text: &str, centre: bool, see_through: bool, backdrop: bool, argb: u32) -> bool {
+    crate::span("w.line", || mesh_tag_in(d, at, f, scale, text, centre, see_through, backdrop, argb))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mesh_tag_in(d: &mut dyn WorldDrawContext, at: [f64; 3], f: &Facing, scale: f64, text: &str, centre: bool, see_through: bool, backdrop: bool, argb: u32) -> bool {
     // A single glyph (the animated styles draw lines glyph by glyph): the glyph cache, with no key string to build.
     let mut it = text.chars();
     if let (Some(c), None, false, false) = (it.next(), it.next(), centre, backdrop) {
@@ -371,7 +376,6 @@ fn mesh_tag(d: &mut dyn WorldDrawContext, at: [f64; 3], f: &Facing, scale: f64, 
         }
     }
     let ring = !backdrop && super::font::styled();
-    let key = format!("n{}{}{}{}|{text}", centre as u8, see_through as u8, backdrop as u8, ring as u8);
     let width = |d: &dyn WorldDrawContext| if centre { d.text_width(&super::font::world_text(text)) } else { 0.0 };
     let options = || {
         let mut o = crate::sunrise::WorldTextOptions::default().with_glowing().with_at([-width(&*d) / 2.0, 0.0]);
@@ -380,7 +384,8 @@ fn mesh_tag(d: &mut dyn WorldDrawContext, at: [f64; 3], f: &Facing, scale: f64, 
         o.outline = if backdrop || ring { None } else { Some(super::meshes::WORLD_OUTLINE) };
         o
     };
-    let Some(mesh) = super::meshes::get(&key, || super::font::world_text(text), options) else { return false };
+    let flags = (centre as u8, see_through as u8, backdrop as u8, ring as u8);
+    let Some(mesh) = super::meshes::keyed(format_args!("n{}{}{}{}|{text}", flags.0, flags.1, flags.2, flags.3), |key| super::meshes::get(key, || super::font::world_text(text), options)) else { return false };
     crate::perf_count(1);
     if ring {
         ring_draw(d, mesh, f.at(at, 0.0, 0.5 * scale), f, scale, argb);
@@ -388,7 +393,7 @@ fn mesh_tag(d: &mut dyn WorldDrawContext, at: [f64; 3], f: &Facing, scale: f64, 
     if d.draw_text_mesh(mesh, f.at(at, 0.0, 0.5 * scale), f.pose(0.025 * scale as f32), argb).is_ok() {
         return true;
     }
-    super::meshes::forget(&key);
+    super::meshes::forget(&format!("n{}{}{}{}|{text}", flags.0, flags.1, flags.2, flags.3));
     false
 }
 
@@ -421,6 +426,10 @@ fn ring_draw(d: &mut dyn WorldDrawContext, mesh: crate::sunrise::TextMeshRef, at
 /// One glyph from its cached mesh (looked up for the whole row at once), its left end at `at`. False when the mesh is
 /// not made yet.
 fn glyph_tag(d: &mut dyn WorldDrawContext, mesh: Option<crate::sunrise::TextMeshRef>, k: (char, super::meshes::Glyph), at: [f64; 3], f: &Facing, scale: f64, argb: u32) -> bool {
+    crate::span("w.glyph", || glyph_tag_in(d, mesh, k, at, f, scale, argb))
+}
+
+fn glyph_tag_in(d: &mut dyn WorldDrawContext, mesh: Option<crate::sunrise::TextMeshRef>, k: (char, super::meshes::Glyph), at: [f64; 3], f: &Facing, scale: f64, argb: u32) -> bool {
     if super::sdf::active() {
         let place = smooth_place(f.at(at, 0.0, 0.5 * scale), f, scale, k.1 == super::meshes::Glyph::WorldSeeThrough, true);
         let mut b = [0u8; 4];
