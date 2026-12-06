@@ -55,12 +55,79 @@ pub const FOLLOW_TAU_MS: f32 = 90.0;
 /// The line shown and where it is.
 struct Line {
     rows: Vec<String>,
+    /// Per row, what is worked out once for the line (`RowInfo`).
+    infos: std::cell::RefCell<Vec<Option<RowInfo>>>,
     /// The top of its first row is 0.5 above this point.
     at: [f64; 3],
     /// Its size, times a name tag's.
     scale: f64,
     /// Sky: placed on the ring (it then faces the eye, leaning back).
     sky: bool,
+}
+
+/// One animated row's per-line facts: chars, words, glyph widths (as drawn), each word's start and width, its text when
+/// drawn whole, and the glyph meshes; rebuilt when the mesh cache moves or every so often (the glyph widths and
+/// meshes arrive a little after the line does).
+struct RowInfo {
+    sdf: bool,
+    st: bool,
+    generation: u64,
+    frame: u64,
+    complete: bool,
+    chars: Vec<char>,
+    spans: Vec<(usize, usize)>,
+    widths: Option<Vec<f32>>,
+    side: f64,
+    whole: bool,
+    row_w: f32,
+    before: Vec<f32>,
+    ww: Vec<f32>,
+    words: Vec<String>,
+    meshes: Vec<Option<crate::sunrise::TextMeshRef>>,
+}
+
+impl RowInfo {
+    fn valid(&self, st: bool) -> bool {
+        self.complete
+            && self.st == st
+            && self.sdf == super::sdf::active()
+            && self.generation == super::meshes::generation()
+            && super::meshes::frame_now().wrapping_sub(self.frame) < super::meshes::REFRESH_FRAMES
+    }
+
+    fn build(row: &str, st: bool) -> RowInfo {
+        let chars: Vec<char> = row.chars().collect();
+        let spans = crate::logic::style::words(row);
+        let sdf = super::sdf::active();
+        let frame = super::meshes::frame_now();
+        let mut info = RowInfo { sdf, st, generation: super::meshes::generation(), frame, complete: false, chars, spans, widths: None, side: 1.0, whole: false, row_w: 0.0, before: Vec::new(), ww: Vec::new(), words: Vec::new(), meshes: Vec::new() };
+        let measured = if sdf { Some(info.chars.iter().map(|&c| super::sdf::advance(c)).collect()) } else { super::hud::known_widths(row) };
+        let Some(mut widths) = measured else { return info };
+        // Right to left: the first word sits at the right end.
+        info.side = if crate::logic::style::rtl(row) { -1.0 } else { 1.0 };
+        info.whole = crate::logic::style::whole_row(row);
+        let whole = info.whole || info.side < 0.0;
+        // Smooth text draws a shaped word whole (joined letters are narrower than the letters alone): each word's
+        // letters share its drawn width, so the words sit as close as in the line (PC shot fixes-sdf4, Arabic spread).
+        if sdf && whole {
+            for &(s0, s1) in &info.spans {
+                let word: String = info.chars[s0..s1].iter().collect();
+                let ww = super::sdf::width(&word) / (s1 - s0).max(1) as f32;
+                widths[s0..s1].iter_mut().for_each(|w| *w = ww);
+            }
+        }
+        info.row_w = widths.iter().sum();
+        info.before = info.spans.iter().map(|&(s0, _)| widths[..s0].iter().sum()).collect();
+        info.ww = info.spans.iter().map(|&(s0, s1)| widths[s0..s1].iter().sum()).collect();
+        if whole {
+            info.words = info.spans.iter().map(|&(s0, s1)| info.chars[s0..s1].iter().collect()).collect();
+        } else {
+            info.meshes = super::meshes::glyphs(&info.chars.iter().map(|&c| glyph_key(c, st)).collect::<Vec<_>>());
+        }
+        info.complete = info.spans.iter().all(|&(s0, s1)| whole || (s0..s1).all(|j| info.meshes[j].is_some()));
+        info.widths = Some(widths);
+        info
+    }
 }
 
 struct World {
@@ -387,7 +454,8 @@ fn mesh_tag_in(d: &mut dyn WorldDrawContext, at: [f64; 3], f: &Facing, scale: f6
         o.outline = if backdrop || ring { None } else { Some(super::meshes::WORLD_OUTLINE) };
         o
     };
-    let key = format!("n{}{}{}{}|{text}", centre as u8, see_through as u8, backdrop as u8, ring as u8);
+    let flags = centre as u32 | (see_through as u32) << 1 | (backdrop as u32) << 2 | (ring as u32) << 3;
+    let key = super::hud::memo_str(text, flags, 0xFFFF_FFFE, || format!("n{}{}{}{}|{text}", centre as u8, see_through as u8, backdrop as u8, ring as u8));
     let Some(mesh) = crate::span("w.get", || super::meshes::get(&key, || super::font::world_text(text), options)) else { return false };
     crate::perf_count(1);
     crate::perf_calls(1 + if ring { 8 } else { 0 });
@@ -609,7 +677,7 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
             seen.sort_unstable();
             seen.dedup();
             super::font::pick_world_tier(font_px as f32, seen.len());
-            w.line = Some(Line { rows, at, scale: sc, sky });
+            w.line = Some(Line { rows, infos: Default::default(), at, scale: sc, sky });
         }
     } else if let (Some(before), Some(_)) = (last_eye, w.line.as_ref()) {
         // Moving: a teleport glides the line after you; fast travel carries it along (level only).
@@ -718,7 +786,16 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
             char_base += row.chars().count() + 1;
             continue;
         }
-        let row_chars: Vec<char> = row.chars().collect();
+        // What does not change while the line stays (chars, words, widths, glyph meshes) is worked out once, not each frame.
+        let mut infos = line.infos.borrow_mut();
+        if infos.len() <= r {
+            infos.resize_with(r + 1, || None);
+        }
+        if !infos[r].as_ref().is_some_and(|i| i.valid(st)) {
+            infos[r] = Some(RowInfo::build(row, st));
+        }
+        let Some(info) = infos[r].as_ref() else { continue };
+        let row_chars = &info.chars;
         let total = row_chars.len().max(1);
         let sung_in_row = (fill_chars - char_base as f32).clamp(0.0, total as f32);
         let colour_of = |j: usize| -> u32 {
@@ -726,53 +803,35 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
             let part = (sung_in_row - j as f32).clamp(0.0, 1.0);
             crate::logic::style::lerp(unsung_c, sung_c, part)
         };
-        let spans = crate::logic::style::words(row);
-        let active = crate::logic::style::active_word(&spans, sung_in_row);
+        let spans = &info.spans;
+        let active = crate::logic::style::active_word(spans, sung_in_row);
         let key = (w.index, r, active);
         if new_word.0 != Some(key) {
             new_word = (Some(key), now);
         }
         let age = (now - new_word.1) as f32;
-        let measured = if super::sdf::active() { Some(row_chars.iter().map(|&c| super::sdf::advance(c)).collect()) } else { super::hud::known_widths(row) };
-        let Some(mut widths) = measured else {
+        let Some(widths) = &info.widths else {
             // Widths not measured yet (the first frames): the whole row in its middle colour.
             let _ = mesh_tag(d, f.at(pos, 0.0, y), &f, sc, row, true, st, false, argb(colour_of(total / 2), alpha));
             char_base += total + 1;
             continue;
         };
-        // Right to left: the first word sits at the right end.
-        let side = if crate::logic::style::rtl(row) { -1.0 } else { 1.0 };
-        let whole = crate::logic::style::whole_row(row);
-        // Smooth text draws a shaped word whole (joined letters are narrower than the letters alone): each word's
-        // letters share its drawn width, so the words sit as close as in the line (PC shot fixes-sdf4, Arabic spread).
-        if super::sdf::active() && (whole || side < 0.0) {
-            for &(s0, s1) in &spans {
-                let word: String = row_chars[s0..s1].iter().collect();
-                let ww = super::sdf::width(&word) / (s1 - s0).max(1) as f32;
-                widths[s0..s1].iter_mut().for_each(|w| *w = ww);
-            }
-        }
-        // One piece per word, laid out along the line's right, so the sung word can bob on its own.
-        let row_w: f32 = widths.iter().sum();
+        let (side, whole, row_w) = (info.side, info.whole, info.row_w);
         let tilt = 0.03 * (secs * tau / 7.0).sin();
-        // Every glyph mesh of the row under one cache lock.
-        let row_meshes = if whole || side < 0.0 { Vec::new() } else { super::meshes::glyphs(&row_chars.iter().map(|&c| glyph_key(c, st)).collect::<Vec<_>>()) };
         for (k, &(s0, s1)) in spans.iter().enumerate() {
-            let before: f32 = widths[..s0].iter().sum();
-            let ww: f32 = widths[s0..s1].iter().sum();
-            let u = side * ((before + ww / 2.0 - row_w / 2.0) * 0.025) as f64 * sc;
+            let ww = info.ww[k];
+            let u = side * ((info.before[k] + ww / 2.0 - row_w / 2.0) * 0.025) as f64 * sc;
             let lift = if active == Some(k) { 0.08 * sc * crate::logic::style::bounce(age) as f64 / 3.0 } else { 0.0 };
             let at = f.at(pos, u, y + u * tilt + lift);
             // A whole word (shaping scripts, right-to-left rows) in its middle colour; other words glyph by glyph
             // from the word's left end, each glyph's mesh shared by every line.
             if whole || side < 0.0 {
-                let word: String = row_chars[s0..s1].iter().collect();
-                let _ = mesh_tag(d, at, &f, sc, &word, true, st, false, argb(colour_of((s0 + s1) / 2), alpha));
+                let _ = mesh_tag(d, at, &f, sc, &info.words[k], true, st, false, argb(colour_of((s0 + s1) / 2), alpha));
             } else {
                 let mut x = -(ww as f64) / 2.0;
                 for j in s0..s1 {
                     let g = f.at(at, x * 0.025 * sc, 0.0);
-                    let _ = glyph_tag(d, row_meshes[j], glyph_key(row_chars[j], st), g, &f, sc, argb(colour_of(j), alpha));
+                    let _ = glyph_tag(d, info.meshes[j], glyph_key(row_chars[j], st), g, &f, sc, argb(colour_of(j), alpha));
                     x += widths[j] as f64;
                 }
             }
@@ -934,5 +993,14 @@ mod tests {
         let to = [0.0, 14.0 / 20f64.hypot(14.0), 20.0 / 20f64.hypot(14.0)];
         assert!((f.up[0] * to[0] + f.up[1] * to[1] + f.up[2] * to[2]).abs() < 1e-9);
         assert!(f.up[2] < 0.0, "leans back, top toward the eye");
+    }
+
+    /// A row whose glyphs are not measured yet is drawn whole and looked at again next frame (never kept).
+    #[test]
+    fn unmeasured_rows_are_not_kept() {
+        let info = RowInfo::build("zzzqqq unmeasured", false);
+        assert!(info.widths.is_none() && !info.complete && !info.valid(false));
+        assert_eq!(info.chars.len(), 17);
+        assert_eq!(info.spans, vec![(0, 6), (7, 17)]);
     }
 }

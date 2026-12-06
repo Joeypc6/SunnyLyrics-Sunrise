@@ -225,8 +225,17 @@ fn posed_row(d: &mut dyn WorldDrawContext, at: [f64; 3], right: [f64; 3], back: 
     };
     // Each copy is drawn from a retained mesh made at full alpha and faded by the draw (`meshes`), so the row is laid
     // out once per reveal step, not every frame; the old per-frame call stays as the fallback.
-    let key = |kind: &str, i: usize| format!("w{kind}{i}|{colour:x}|{glow_level}|{show}|{row}");
-    let draw = |d: &mut dyn WorldDrawContext, key: String, origin: [f64; 3], text: &Text, full: WorldTextOptions, fade: f32| {
+    // `kind`: 0..=2 the glow copies, 3 the see-through copy, 4 + i the sharp pieces. The key strings are made once per
+    // (row, colour, glow, reveal step), not each frame.
+    let key = |kind: &str, i: usize| {
+        let code = match kind {
+            "g" => i,
+            "s" => 3,
+            _ => 4 + i,
+        } as u32;
+        super::hud::memo_str(row, colour, (show as u32) << 16 | (glow_level as u32) << 12 | code, || format!("w{kind}{i}|{colour:x}|{glow_level}|{show}|{row}"))
+    };
+    let draw = |d: &mut dyn WorldDrawContext, key: std::sync::Arc<str>, origin: [f64; 3], text: &Text, full: WorldTextOptions, fade: f32| {
         if let Some(mesh) = super::meshes::get(&key, || text.clone(), || full) {
             if !crate::logic::perf::visible(argb(0xFF_FFFF, fade)) {
                 return;
@@ -283,10 +292,8 @@ fn smooth_row(at: [f64; 3], right: [f64; 3], back: [f64; 3], px: f64, row: &str,
     if !super::sdf::ready(row) {
         return false;
     }
-    let show = style::clusters(row).iter().map(|c| c.1).find(|&e| e >= show).unwrap_or(show);
-    let shown: String = row.chars().take(show).collect();
-    let full = super::sdf::width(row);
-    let left = -full / 2.0 + if style::rtl(row) { full - super::sdf::width(&shown) } else { 0.0 };
+    let (shown, left) = smooth_text(row, show);
+    let shown = &*shown;
     let argb = |rgb: u32, alpha: f32| ((alpha.clamp(0.0, 1.0) * 255.0).round() as u32) << 24 | (rgb & 0xFF_FFFF);
     let place = |origin: [f64; 3], through: bool, ring: bool| super::sdf::Place {
         origin,
@@ -306,12 +313,12 @@ fn smooth_row(at: [f64; 3], right: [f64; 3], back: [f64; 3], px: f64, row: &str,
         let offs: &[[f32; 2]] = if spread > 1.0 { &[[1.2, 1.2], [-1.2, -1.2], [-1.2, 1.2]] } else { &[[0.6, 0.6]] };
         for off in offs {
             let o = [behind[0] + right[0] * px * off[0] as f64, behind[1] - px * off[1] as f64, behind[2] + right[2] * px * off[0] as f64];
-            super::sdf::text(&place(o, false, false), left, &shown, glow, None);
+            super::sdf::text(&place(o, false, false), left, shown, glow, None);
         }
     }
     // The faint copy through blocks, then the ringed letters.
-    super::sdf::text(&place(at, true, false), left, &shown, argb(colour, 0.3 * a), None);
-    super::sdf::text(&place(at, false, true), left, &shown, argb(colour, a), None);
+    super::sdf::text(&place(at, true, false), left, shown, argb(colour, 0.3 * a), None);
+    super::sdf::text(&place(at, false, true), left, shown, argb(colour, a), None);
     crate::perf_count(1);
     true
 }
@@ -326,6 +333,51 @@ static PIECES: crate::logic::arabic::Memo<(String, usize), Pieces> = crate::logi
 /// grows from the right. Others are one piece, the revealed prefix, at the left edge (the right one for other
 /// right-to-left text). Memoized per row and reveal step.
 fn row_pieces(d: &dyn WorldDrawContext, row: &str, show: usize) -> std::sync::Arc<Pieces> {
+    // The last few asked for, found without building a key string.
+    thread_local! {
+        static LOCAL: std::cell::RefCell<Vec<(String, usize, std::sync::Arc<Pieces>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    if let Some(p) = LOCAL.with(|l| l.borrow().iter().find(|e| e.1 == show && e.0 == row).map(|e| e.2.clone())) {
+        return p;
+    }
+    let p = row_pieces_memo(d, row, show);
+    LOCAL.with(|l| {
+        let mut l = l.borrow_mut();
+        if l.len() >= 24 {
+            l.remove(0);
+        }
+        l.push((row.to_string(), show, p.clone()));
+    });
+    p
+}
+
+fn smooth_text(row: &str, show: usize) -> (std::sync::Arc<str>, f32) {
+    // (row, show) -> the revealed text and the left edge, kept while the line reveals; looked up again every so often
+    // (the smooth font's widths may change as its glyphs are made).
+    thread_local! {
+        static SMOOTH: std::cell::RefCell<Vec<(String, usize, u64, std::sync::Arc<str>, f32)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let f = super::meshes::frame_now();
+    if let Some(e) = SMOOTH.with(|l| l.borrow().iter().find(|e| e.1 == show && e.0 == row && f.wrapping_sub(e.2) < 256).map(|e| (e.3.clone(), e.4))) {
+        return e;
+    }
+    let sh = style::clusters(row).iter().map(|c| c.1).find(|&e| e >= show).unwrap_or(show);
+    let shown: String = row.chars().take(sh).collect();
+    let full = super::sdf::width(row);
+    let left = -full / 2.0 + if style::rtl(row) { full - super::sdf::width(&shown) } else { 0.0 };
+    let shown: std::sync::Arc<str> = shown.into();
+    SMOOTH.with(|l| {
+        let mut l = l.borrow_mut();
+        l.retain(|e| !(e.1 == show && e.0 == row));
+        if l.len() >= 24 {
+            l.remove(0);
+        }
+        l.push((row.to_string(), show, f, shown.clone(), left));
+    });
+    (shown, left)
+}
+
+fn row_pieces_memo(d: &dyn WorldDrawContext, row: &str, show: usize) -> std::sync::Arc<Pieces> {
     PIECES.get(&(row.to_string(), show), || {
         let show = style::clusters(row).iter().map(|c| c.1).find(|&e| e >= show).unwrap_or(show);
         let measure = |s: &str| d.text_width(&Text::literal(s.to_string()));

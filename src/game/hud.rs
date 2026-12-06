@@ -944,7 +944,7 @@ const TOAST_STAY: f32 = 5000.0;
 /// in the Sign font ran past the card's edge).
 /// Strings made from a text, by (text, a, b): kept while they are asked for each frame (the strip and compact layouts
 /// cut or prefix the same text every frame). Dropped when the font changes.
-fn memo_str(text: &str, a: u32, b: u32, make: impl FnOnce() -> String) -> Arc<str> {
+pub(super) fn memo_str(text: &str, a: u32, b: u32, make: impl FnOnce() -> String) -> Arc<str> {
     thread_local! {
         static STRS: RefCell<(u64, Vec<(String, u32, u32, Arc<str>)>)> = const { RefCell::new((0, Vec::new())) };
     }
@@ -958,7 +958,7 @@ fn memo_str(text: &str, a: u32, b: u32, make: impl FnOnce() -> String) -> Arc<st
             return e.3.clone();
         }
         let out: Arc<str> = Arc::from(make());
-        if c.1.len() >= 16 {
+        if c.1.len() >= 64 {
             c.1.remove(0);
         }
         c.1.push((text.to_string(), a, b, out.clone()));
