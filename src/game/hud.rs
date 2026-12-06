@@ -7,7 +7,9 @@ use crate::engine::{Snap, Status, Track};
 use crate::logic::style::{self, Style};
 use crate::logic::{ease_out, karaoke};
 use crate::sunrise::*;
-use std::sync::Mutex;
+use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 const SLIDE_MS: f32 = 220.0;
 /// A text row's height: taller with a styled font, whose fallback scripts (CJK, Arabic) reach higher and lower.
@@ -48,7 +50,7 @@ static LAID: crate::logic::arabic::Memo<String, Laid> = crate::logic::arabic::Me
 /// The lyric font changed: measure and lay out again.
 pub fn font_changed() {
     LAID.clear();
-    GLYPH_ROWS.clear();
+    FONT_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     *CHAR_W.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
@@ -85,6 +87,26 @@ pub fn draw_line(d: &mut dyn DrawContext, text: &str, at: [f32; 2], scale: f32, 
     draw_line_now(d, text, at, scale, argb, shadow);
 }
 
+/// `draw_line` for a row whose layout, key and mesh are kept (`Pre`): the same prims, nothing looked up or built.
+fn draw_row_line(d: &mut dyn DrawContext, pre: &Pre, at: [f32; 2], scale: f32, argb: u32) {
+    use super::defer::{Fallback, Prim};
+    let piecewise = pre.laid.2.is_none() && pre.laid.1.is_some();
+    let mesh = if piecewise { None } else { pre.line_mesh() };
+    let Some(mesh) = mesh else { return draw_line(d, &pre.text, at, scale, argb, pre.shadow) };
+    let clip = super::defer::clip();
+    if pre.shadow && pre.soft {
+        for (o, k) in SOFT_SHADOW {
+            let dark = (((argb >> 24) as f32 * k) as u32) << 24;
+            super::defer::push(Prim { mesh, at, scale, shadow_off: Some(o), argb: dark, clip, fallback: None });
+        }
+    }
+    super::defer::push(Prim { mesh, at, scale, shadow_off: None, argb, clip, fallback: Some(Fallback::Line { key: pre.key.clone(), shadow: pre.shadow }) });
+    crate::perf_count(1);
+    if !super::defer::deferring() {
+        super::defer::flush(d);
+    }
+}
+
 /// Collect a line drawn from its retained mesh for the hook's one GUI group (`defer`); false when it isn't made yet
 /// or is drawn some other way.
 fn defer_line(d: &mut dyn DrawContext, text: &str, at: [f32; 2], scale: f32, argb: u32, shadow: bool) -> bool {
@@ -110,7 +132,7 @@ fn defer_line(d: &mut dyn DrawContext, text: &str, at: [f32; 2], scale: f32, arg
             super::defer::push(Prim { mesh, at, scale, shadow_off: Some(o), argb: dark, clip, fallback: None });
         }
     }
-    super::defer::push(Prim { mesh, at, scale, shadow_off: None, argb, clip, fallback: Some(Fallback::Line { key, shadow }) });
+    super::defer::push(Prim { mesh, at, scale, shadow_off: None, argb, clip, fallback: Some(Fallback::Line { key: key.into(), shadow }) });
     crate::perf_count(1);
     true
 }
@@ -213,9 +235,132 @@ fn wrap_now(d: &dyn DrawContext, text: &str, scale: f32, max: f32) -> Vec<String
     rows
 }
 
+/// What one text needs every frame, worked out once: its layout, width, direction, mesh key and the meshes made for it
+/// (kept between frames and looked up again when the mesh cache moves, `meshes::generation`). The HUD is drawn on one
+/// thread, so these are `Rc`s and `Cell`s, not locks.
+struct Pre {
+    text: Arc<str>,
+    laid: Arc<Laid>,
+    /// Unscaled width.
+    width: f32,
+    rtl: bool,
+    whole: bool,
+    /// The row's shadow setting and whether the font is a smooth one (soft shadow), when this was made.
+    shadow: bool,
+    soft: bool,
+    /// The line mesh's key: "g<engine shadow><text>".
+    key: Arc<str>,
+    line: Cell<Option<(TextMeshRef, u64, u64)>>,
+    glyph: OnceCell<Rc<GlyphRow>>,
+    plain: RefCell<GMesh>,
+    shadowed: RefCell<GMesh>,
+}
+
+/// A row's glyph meshes by char index (None: a space or not made yet), and when they were looked up.
+#[derive(Default)]
+struct GMesh {
+    v: Rc<Vec<Option<TextMeshRef>>>,
+    generation: u64,
+    frame: u64,
+    complete: bool,
+}
+
+impl Pre {
+    fn new(d: &dyn DrawContext, text: &str, shadow: bool) -> Pre {
+        let laid = laid(d, text);
+        let soft = shadow && super::font::styled();
+        let engine_shadow = shadow && !soft;
+        Pre {
+            text: Arc::from(text),
+            width: laid.0,
+            laid,
+            rtl: crate::logic::style::rtl(text),
+            whole: crate::logic::style::whole_row(text),
+            shadow,
+            soft: super::font::styled(),
+            key: Arc::from(format!("g{}{}", u8::from(engine_shadow), text)),
+            line: Cell::new(None),
+            glyph: OnceCell::new(),
+            plain: RefCell::default(),
+            shadowed: RefCell::default(),
+        }
+    }
+
+    /// The row's one-string mesh (None while it is queued).
+    fn line_mesh(&self) -> Option<TextMeshRef> {
+        let (g, f) = (super::meshes::generation(), super::meshes::frame_now());
+        if let Some((m, mg, mf)) = self.line.get()
+            && mg == g
+            && f.wrapping_sub(mf) < super::meshes::REFRESH_FRAMES
+        {
+            return Some(m);
+        }
+        let engine_shadow = self.shadow && !(self.shadow && super::font::styled());
+        let m = super::meshes::get(&self.key, || self.laid.2.clone().unwrap_or_else(|| Text::literal(&*self.text)), || {
+            let o = WorldTextOptions::default();
+            if engine_shadow { o.with_shadow() } else { o }
+        });
+        self.line.set(m.map(|m| (m, super::meshes::generation(), f)));
+        m
+    }
+
+    fn glyphs(&self, d: &dyn DrawContext) -> Rc<GlyphRow> {
+        self.glyph.get_or_init(|| Rc::new(GlyphRow { widths: glyph_widths(d, &self.text), chars: self.text.chars().collect(), spans: style::words(&self.text) })).clone()
+    }
+
+    /// The glyph meshes of the row, plain or with the engine's shadow; only rebuilt when the cache moved, or while some
+    /// are still being made.
+    fn glyph_meshes(&self, row: &GlyphRow, kind: super::meshes::Glyph) -> Rc<Vec<Option<TextMeshRef>>> {
+        let cell = if kind == super::meshes::Glyph::GuiShadow { &self.shadowed } else { &self.plain };
+        let mut g = cell.borrow_mut();
+        let (gen_now, f) = (super::meshes::generation(), super::meshes::frame_now());
+        if g.complete && g.generation == gen_now && f.wrapping_sub(g.frame) < super::meshes::REFRESH_FRAMES {
+            return g.v.clone();
+        }
+        let keys: Vec<(char, super::meshes::Glyph)> = row.chars.iter().filter(|c| !c.is_whitespace()).map(|&c| (c, kind)).collect();
+        let found = super::meshes::glyphs(&keys);
+        let mut it = found.into_iter();
+        let v: Vec<Option<TextMeshRef>> = row.chars.iter().map(|c| if c.is_whitespace() { None } else { it.next().flatten() }).collect();
+        g.complete = row.chars.iter().zip(&v).all(|(c, m)| c.is_whitespace() || m.is_some());
+        g.v = Rc::new(v);
+        g.generation = super::meshes::generation();
+        g.frame = f;
+        g.v.clone()
+    }
+}
+
+static FONT_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+thread_local! {
+    /// Pre-computed texts by (shadow, text), dropped when the font changes.
+    static PRE: RefCell<(u64, bool, std::collections::HashMap<(bool, String), Rc<Pre>>)> = RefCell::new((0, false, Default::default()));
+    /// The rows of the line on show (`rows_cached`).
+    static ROW_CACHE: RefCell<Option<RowsCached>> = const { RefCell::new(None) };
+    /// The row buffer the ribbon draws from, kept between frames.
+    static ROWBUF: RefCell<Vec<Row>> = const { RefCell::new(Vec::new()) };
+}
+
+fn pre_for(d: &dyn DrawContext, text: &str, shadow: bool) -> Rc<Pre> {
+    let (epoch, styled) = (FONT_EPOCH.load(std::sync::atomic::Ordering::Relaxed), super::font::styled());
+    PRE.with(|p| {
+        let mut p = p.borrow_mut();
+        if p.0 != epoch || p.1 != styled || p.2.len() > 512 {
+            *p = (epoch, styled, Default::default());
+        }
+        if let Some(r) = p.2.get(&(shadow, text.to_string())) {
+            return r.clone();
+        }
+        let r = Rc::new(Pre::new(d, text, shadow));
+        p.2.insert((shadow, text.to_string()), r.clone());
+        r
+    })
+}
+
 /// One row to draw.
+#[derive(Clone)]
 struct Row {
-    text: String,
+    text: Arc<str>,
+    pre: Rc<Pre>,
     scale: f32,
     rgb: u32,
     alpha: f32,
@@ -223,13 +368,48 @@ struct Row {
     fill: Option<f32>,
 }
 
+fn mk_row(d: &dyn DrawContext, cfg: &Cfg, text: &str, scale: f32, rgb: u32, alpha: f32, fill: Option<f32>) -> Row {
+    let pre = pre_for(d, text, cfg.shadow);
+    Row { text: pre.text.clone(), pre, scale, rgb, alpha, fill }
+}
+
+/// How the current line's rows get their sung fraction each frame.
+#[derive(Clone, Debug)]
+struct FillRow {
+    /// Index into the rows.
+    at: usize,
+    len: usize,
+    before: usize,
+    text_chars: usize,
+}
+
+#[derive(Clone, Debug)]
+struct Cur {
+    line: usize,
+    total: usize,
+    rows: Vec<FillRow>,
+    estimated: bool,
+}
+
+/// The sung fraction of one row of the current line, given the line's fill (0..1).
+fn cur_fill(fill: f32, total: usize, e: &FillRow) -> f32 {
+    let row_fill = ((fill * total as f32 - e.before as f32) / e.len.max(1) as f32).clamp(0.0, 1.0);
+    // The prefix is never "sung": scale the fill to the row text after it.
+    let prefix = e.text_chars - e.len;
+    if prefix > 0 { (prefix as f32 + row_fill * e.len as f32) / e.text_chars as f32 } else { row_fill }
+}
+
 /// What the ribbon shows this frame: rows above the current line, the current rows, rows below, plus the
 /// current line's index (for the slide).
 fn rows(d: &dyn DrawContext, cfg: &Cfg, snap: &Snap, gui_w: f32) -> Option<(Vec<Row>, Option<usize>)> {
+    rows_with(d, cfg, snap, gui_w).map(|(r, i, _)| (r, i))
+}
+
+fn rows_with(d: &dyn DrawContext, cfg: &Cfg, snap: &Snap, gui_w: f32) -> Option<(Vec<Row>, Option<usize>, Option<Cur>)> {
     let s = cfg.hud_scale;
     let max = gui_w * 0.7;
     let dim = if snap.playing { 1.0 } else { 0.6 };
-    let msg = |text: String, alpha: f32| Some((vec![Row { text, scale: s, rgb: cfg.text, alpha: alpha * dim, fill: None }], None));
+    let msg = |text: String, alpha: f32| Some((vec![mk_row(d, cfg, &text, s, cfg.text, alpha * dim, None)], None, None));
     let lang = |k: &str, en: &str| super::tr(k, en);
     match &snap.status {
         Status::NoSong(_) => None,
@@ -246,7 +426,10 @@ fn rows(d: &dyn DrawContext, cfg: &Cfg, snap: &Snap, gui_w: f32) -> Option<(Vec<
             msg(lang("sunnylyrics.hud.online_off", "No local lyrics (online lookups are off)"), fade_out(snap.status_age, 4000) * 0.8)
         }
         Status::Instrumental => msg(lang("sunnylyrics.hud.instrumental", "♪ Instrumental ♪"), 0.6),
-        Status::Ready(track) => Some(track_rows(d, cfg, snap, track, s, max, dim)),
+        Status::Ready(track) => {
+            let (r, i, c) = track_rows(d, cfg, snap, track, s, max, dim);
+            Some((r, i, c))
+        }
         _ => None,
     }
 }
@@ -255,17 +438,102 @@ fn fade_out(age: i64, life: i64) -> f32 {
     (((life - age) as f32) / 800.0).clamp(0.0, 1.0)
 }
 
-fn track_rows(d: &dyn DrawContext, cfg: &Cfg, snap: &Snap, track: &Track, s: f32, max: f32, dim: f32) -> (Vec<Row>, Option<usize>) {
+/// What decides the rows of a synced line: the same key gives the same rows, bar the fills.
+#[derive(Clone, PartialEq)]
+struct RowsKey {
+    track: usize,
+    epoch: u64,
+    idx: Option<usize>,
+    font: u64,
+    styled: bool,
+    scale: u32,
+    width: u32,
+    text: u32,
+    shadow: bool,
+    playing: bool,
+    lines_shown: u32,
+    prev_next: bool,
+}
+
+struct RowsCached {
+    key: RowsKey,
+    rows: Vec<Row>,
+    idx: Option<usize>,
+    cur: Option<Cur>,
+}
+
+/// `rows`, from the cache while the line stays: only the fills are worked out each frame. Rows go into `buf` (reused
+/// between frames: no allocation on a hit). Returns the current line's index (outer None: nothing to show).
+fn rows_cached(d: &dyn DrawContext, cfg: &Cfg, snap: &Snap, gui_w: f32, buf: &mut Vec<Row>) -> Option<Option<usize>> {
+    buf.clear();
+    let Status::Ready(track) = &snap.status else {
+        let (r, i) = rows(d, cfg, snap, gui_w)?;
+        buf.extend(r);
+        return Some(i);
+    };
+    let n = track.lines.partition_point(|l| l.time_ms <= snap.lyric_time);
+    let key = RowsKey {
+        track: Arc::as_ptr(track) as usize,
+        epoch: snap.epoch,
+        idx: n.checked_sub(1),
+        font: FONT_EPOCH.load(std::sync::atomic::Ordering::Relaxed),
+        styled: super::font::styled(),
+        scale: cfg.hud_scale.to_bits(),
+        width: gui_w.to_bits(),
+        text: cfg.text,
+        shadow: cfg.shadow,
+        playing: snap.playing,
+        lines_shown: cfg.lines_shown as u32,
+        prev_next: cfg.prev_next,
+    };
+    ROW_CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.as_ref().is_none_or(|h| h.key != key) {
+            let (rows, idx, cur) = rows_with(d, cfg, snap, gui_w)?;
+            *c = Some(RowsCached { key, rows, idx, cur });
+        }
+        let h = c.as_ref()?;
+        buf.extend(h.rows.iter().cloned());
+        if let Some(cur) = &h.cur {
+            let next = track.lines.get(cur.line + 1).map(|l| l.time_ms);
+            let fill = karaoke::fill(&track.lines[cur.line], next, snap.word_time);
+            for e in &cur.rows {
+                buf[e.at].fill = if cur.estimated { None } else { Some(cur_fill(fill, cur.total, e)) };
+            }
+        }
+        Some(h.idx)
+    })
+}
+
+/// Returns the row buffer to its place when the draw is over, whichever way it ends.
+struct BufGuard(Vec<Row>);
+
+impl BufGuard {
+    fn take() -> BufGuard {
+        BufGuard(ROWBUF.with(|b| std::mem::take(&mut *b.borrow_mut())))
+    }
+}
+
+impl Drop for BufGuard {
+    fn drop(&mut self) {
+        let mut v = std::mem::take(&mut self.0);
+        v.clear();
+        ROWBUF.with(|b| *b.borrow_mut() = v);
+    }
+}
+
+fn track_rows(d: &dyn DrawContext, cfg: &Cfg, snap: &Snap, track: &Track, s: f32, max: f32, dim: f32) -> (Vec<Row>, Option<usize>, Option<Cur>) {
     let t = snap.lyric_time;
     let n = track.lines.partition_point(|l| l.time_ms <= t);
     let idx = n.checked_sub(1);
     let small = s * 0.8;
     let mut out = Vec::new();
+    let mut cur_info = None;
     let side = |i: usize, far: bool, out: &mut Vec<Row>| {
         let text = &track.lines[i].text;
         if !text.is_empty() {
             for r in wrap(d, text, small, max).iter() {
-                out.push(Row { text: r.clone(), scale: small, rgb: cfg.text, alpha: if far { 0.25 } else { 0.45 } * dim, fill: None });
+                out.push(mk_row(d, cfg, r, small, cfg.text, if far { 0.25 } else { 0.45 } * dim, None));
             }
         }
     };
@@ -282,7 +550,7 @@ fn track_rows(d: &dyn DrawContext, cfg: &Cfg, snap: &Snap, track: &Track, s: f32
     let current = idx.map(|i| &track.lines[i]);
     let gap = current.is_none_or(|l| l.text.is_empty());
     if gap {
-        out.push(Row { text: "♪".into(), scale: s, rgb: cfg.text, alpha: dim, fill: None });
+        out.push(mk_row(d, cfg, "♪", s, cfg.text, dim, None));
     } else if let Some(line) = current {
         let fill = karaoke::fill(line, next_start, snap.word_time);
         let rows = wrap(d, &line.text, s, max);
@@ -290,23 +558,24 @@ fn track_rows(d: &dyn DrawContext, cfg: &Cfg, snap: &Snap, track: &Track, s: f32
         let mut before = 0usize;
         let est = if track.estimated { "≈ " } else { "" };
         let paused = if snap.playing { "" } else { "❚❚ " };
+        let mut fills = Vec::new();
         for (k, r) in rows.iter().enumerate() {
             let len = r.chars().count();
-            let row_fill = ((fill * total as f32 - before as f32) / len.max(1) as f32).clamp(0.0, 1.0);
-            before += len;
             let text = if k == 0 { format!("{paused}{est}{r}") } else { r.clone() };
-            // The prefix is never "sung": scale the fill to the row text after it.
-            let prefix = text.chars().count() - len;
-            let fill = if prefix > 0 { (prefix as f32 + row_fill * len as f32) / text.chars().count() as f32 } else { row_fill };
-            out.push(Row { text, scale: s, rgb: cfg.text, alpha: dim, fill: if track.estimated { None } else { Some(fill) } });
+            let fr = FillRow { at: out.len(), len, before, text_chars: text.chars().count() };
+            before += len;
+            let f = cur_fill(fill, total, &fr);
+            fills.push(fr);
+            out.push(mk_row(d, cfg, &text, s, cfg.text, dim, if track.estimated { None } else { Some(f) }));
         }
+        cur_info = Some(Cur { line: idx.unwrap_or(0), total, rows: fills, estimated: track.estimated });
     }
     for k in 0..around {
         if n + k < track.lines.len() {
             side(n + k, k > 0, &mut out);
         }
     }
-    (out, idx)
+    (out, idx, cur_info)
 }
 
 /// Glyph widths in font pixels, measured by the HUD's font (also read by the world labels, spec 06).
@@ -318,7 +587,6 @@ struct GlyphRow {
     chars: Vec<char>,
     spans: Vec<(usize, usize)>,
 }
-static GLYPH_ROWS: crate::logic::arabic::Memo<String, GlyphRow> = crate::logic::arabic::Memo::new(128);
 
 fn glyph_widths(d: &dyn DrawContext, text: &str) -> Vec<f32> {
     // Never call the game while holding CHAR_W (the world draw reads it too): find the new glyphs, measure them
@@ -394,7 +662,9 @@ pub fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, cfg: &Cfg, snap: &Sn
         Layout::Strip => return crate::span("h.strip", || draw_strip(d, cfg, snap)),
         _ => {}
     }
-    let Some((rows, idx)) = crate::span("h.rows", || rows(&*d, cfg, snap, gw)) else { return };
+    let mut guard = BufGuard::take();
+    let Some(idx) = crate::span("h.rows", || rows_cached(&*d, cfg, snap, gw, &mut guard.0)) else { return };
+    let rows = &guard.0[..];
     let now = crate::platform::now_ms();
     let mut anim = ANIM.lock().unwrap_or_else(|e| e.into_inner());
     if anim.epoch != snap.epoch {
@@ -417,7 +687,7 @@ pub fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, cfg: &Cfg, snap: &Sn
     let grow = if animated && anim.slide { 0.92 + 0.08 * p } else { 1.0 };
 
     let block_h: f32 = rows.iter().map(|r| line_h() * r.scale).sum::<f32>();
-    let block_w = rows.iter().map(|r| line_width(&*d, &r.text) * r.scale).fold(0.0f32, f32::max);
+    let block_w = rows.iter().map(|r| r.pre.width * r.scale).fold(0.0f32, f32::max);
     // Ease the panel width toward the text width.
     if anim.width <= 0.0 {
         anim.width = block_w;
@@ -466,7 +736,7 @@ pub fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, cfg: &Cfg, snap: &Sn
         d.text_scaled(&chip, [cx - w / 2.0, top - line_h() * cs - 2.0], cs, argb(colour, a * 0.9), cfg.shadow);
     }
     let y = top + 4.0 + slide + if animated { 2.0 } else { 0.0 };
-    crate::span("h.draw_rows", || draw_rows(d, cfg, &pal, &rows, cx, y, fade_in, grow, secs, now, &mut anim));
+    crate::span("h.draw_rows", || draw_rows(d, cfg, &pal, rows, cx, y, fade_in, grow, secs, now, &mut anim));
 }
 
 /// Draw `rows` centred on `cx` from `y` down (the ribbon, Floating and Card share it).
@@ -479,48 +749,60 @@ fn draw_rows(d: &mut dyn DrawContext, cfg: &Cfg, pal: &[u32; 3], rows: &[Row], c
     let mut current_row = 0usize;
     for row in rows {
         let h = line_h() * row.scale;
-        let w = line_width(&*d, &row.text) * row.scale;
+        let w = row.pre.width * row.scale;
         let x = cx - w / 2.0;
         let is_current = row.fill.is_some() || row.scale == s;
         let alpha = row.alpha * if is_current { fade_in } else { 1.0 };
         let ty = y + (h - 8.0 * row.scale) / 2.0;
         // Right-to-left lines, shaping scripts (Indic, Thai, …) and lines with combining marks are drawn whole: the
         // game joins, reorders and stacks them only within one string.
-        let rtl = crate::logic::style::rtl(&row.text);
-        let whole = crate::logic::style::whole_row(&row.text);
+        let (rtl, whole) = (row.pre.rtl, row.pre.whole);
         match (animated && !whole, row.fill) {
             (true, Some(f)) => {
-                draw_glyphs(d, cfg, pal, &row.text, [x, ty], row.scale * grow, f, alpha, secs, now, anim, current_row);
+                draw_glyphs(d, cfg, pal, &row.pre, [x, ty], row.scale * grow, f, alpha, secs, now, anim, current_row);
                 current_row += 1;
             }
             (true, None) => {
                 let tint = if cfg.style == Style::Rainbow { style::hsv(secs * 0.22, 0.35, 1.0) } else { pal[0] };
-                draw_line(d, &row.text, [x, ty], row.scale, argb(style::lerp(row.rgb, tint, 0.25), alpha), cfg.shadow);
+                draw_row_line(d, &row.pre, [x, ty], row.scale, argb(style::lerp(row.rgb, tint, 0.25), alpha));
             }
             (false, fill) => {
                 let sung = if animated { pal[0] } else { hl(cfg) };
                 // A row sung through is drawn once in the sung colour; one not yet reached, once in the plain one.
                 if fill.is_some_and(|f| f >= 0.999) {
-                    draw_line(d, &row.text, [x, ty], row.scale, argb(sung, alpha), cfg.shadow);
+                    draw_row_line(d, &row.pre, [x, ty], row.scale, argb(sung, alpha));
                     y += h;
                     continue;
                 }
-                draw_line(d, &row.text, [x, ty], row.scale, argb(row.rgb, alpha), cfg.shadow);
+                draw_row_line(d, &row.pre, [x, ty], row.scale, argb(row.rgb, alpha));
                 if let Some(f) = fill
                     && f > 0.0
                 {
                     // The sung part grows from the line's start: the left edge, or the right one for right-to-left.
                     let sung_w = (w * f).max(0.0) + 0.5;
                     let clip = if rtl { [x + w - sung_w, y - 1.0, sung_w + 0.5, h + 2.0] } else { [x, y - 1.0, sung_w, h + 2.0] };
-                    let (text, scale, colour, shadow) = (row.text.clone(), row.scale, argb(sung, alpha), cfg.shadow);
+                    let (scale, colour) = (row.scale, argb(sung, alpha));
                     let _ = super::defer::scissored(d, clip, &mut |d: &mut dyn DrawContext| {
-                        draw_line(d, &text, [x, ty], scale, colour, shadow);
+                        draw_row_line(d, &row.pre, [x, ty], scale, colour);
                     });
                 }
             }
         }
         y += h;
     }
+}
+
+/// One glyph's draws this frame (the glow copy, then the glyph), by char index, kept in a buffer between frames.
+struct GItem {
+    j: usize,
+    glow: Option<([f32; 2], f32, u32)>,
+    at: [f32; 2],
+    scale: f32,
+    argb: u32,
+}
+
+thread_local! {
+    static BATCH: RefCell<Vec<GItem>> = const { RefCell::new(Vec::new()) };
 }
 
 /// One karaoke row, glyph by glyph (spec 06 "Motion on the HUD"): colour per glyph, glow, wave, shimmer and the active
@@ -530,7 +812,7 @@ fn draw_glyphs(
     d: &mut dyn DrawContext,
     cfg: &Cfg,
     pal: &[u32; 3],
-    text: &str,
+    pre: &Pre,
     at: [f32; 2],
     scale: f32,
     fill: f32,
@@ -540,8 +822,10 @@ fn draw_glyphs(
     anim: &mut Anim,
     row: usize,
 ) {
-    // Per text, once: glyph widths, chars and word spans (no allocation or locks a frame once a line is known).
-    let info = crate::span("gl.prep", || GLYPH_ROWS.get(text, || GlyphRow { widths: glyph_widths(&*d, text), chars: text.chars().collect(), spans: style::words(text) }));
+    use super::meshes::Glyph;
+    // Per text, once: glyph widths, chars and word spans, and the glyph meshes (no lookups, allocation or locks a
+    // frame once a line is known).
+    let info = crate::span("gl.prep", || pre.glyphs(&*d));
     let (widths, chars, spans) = (&info.widths, &info.chars, &info.spans);
     let n = chars.len();
     let sung = fill * n as f32;
@@ -553,11 +837,11 @@ fn draw_glyphs(
     }
     let age = (now - anim.word_since) as f32;
     let sung_count = sung.floor() as usize;
-    // Every animated style waves its glyphs (`logic::perf::glyphs_move`), so each glyph keeps its own shadow and glow copy
-    // (a whole-row shadow would not follow the wave).
-    // Every glyph draw (glow copies first) goes into one batch drawn from per-glyph retained meshes (the 0.1 ms
-    // frame budget: no layout on the per-frame path); a glyph whose mesh isn't made yet is drawn as text.
-    let mut batch: Vec<(char, [f32; 2], f32, u32, bool)> = Vec::with_capacity(n * 2);
+    let soft = super::font::styled();
+    let plain = pre.glyph_meshes(&info, Glyph::Gui);
+    let shaded = if cfg.shadow && !soft { pre.glyph_meshes(&info, Glyph::GuiShadow) } else { plain.clone() };
+    let mut batch = BATCH.with(|b| std::mem::take(&mut *b.borrow_mut()));
+    batch.clear();
     let mut x = at[0];
     for (j, c) in chars.iter().enumerate() {
         let cw = widths[j] * scale;
@@ -580,49 +864,56 @@ fn draw_glyphs(
         let gw = widths[j] * gs;
         let gx = x + cw / 2.0 - gw / 2.0;
         let gy = at[1] + dy + 4.0 * scale - 4.0 * gs;
-        let glyph = *c;
-        if part > 0.0 {
-            // The glow: one copy a quarter larger about the glyph's centre (about a font pixel round it), where four
-            // offset copies were (the 0.1 ms frame budget).
-            let ga = argb(glow_c, 0.45 * alpha * part);
-            let gl = gs * 1.25;
-            batch.push((glyph, [gx - gw * 0.125, gy - 8.0 * gs * 0.125], gl, ga, false));
-        }
-        batch.push((glyph, [gx, gy], gs, argb(colour, alpha), cfg.shadow));
+        // The glow: one copy a quarter larger about the glyph's centre (about a font pixel round it), where four
+        // offset copies were (the 0.1 ms frame budget).
+        let glow = (part > 0.0).then(|| ([gx - gw * 0.125, gy - 8.0 * gs * 0.125], gs * 1.25, argb(glow_c, 0.45 * alpha * part)));
+        batch.push(GItem { j, glow, at: [gx, gy], scale: gs, argb: argb(colour, alpha) });
         x += cw;
     }
-    crate::span("gl.batch", || draw_batch(d, &batch));
+    crate::span("gl.batch", || draw_batch(d, cfg, &batch, chars, &plain, &shaded, soft));
+    BATCH.with(|b| *b.borrow_mut() = batch);
 }
 
-/// Draw `(glyph, at, scale, argb, shadow)` items from retained meshes (collected for the hook's one GUI group); any
-/// without a mesh yet as plain scaled text.
-fn draw_batch(d: &mut dyn DrawContext, items: &[(char, [f32; 2], f32, u32, bool)]) {
+/// Collect the row's draws (soft shadows first, then each glyph's glow and glyph, as before) for the hook's one GUI
+/// group; any without a mesh yet as plain scaled text.
+fn draw_batch(d: &mut dyn DrawContext, cfg: &Cfg, items: &[GItem], chars: &[char], plain: &[Option<TextMeshRef>], shaded: &[Option<TextMeshRef>], soft: bool) {
     use super::defer::{Fallback, Prim};
     use super::meshes::Glyph;
-    // A smooth font: the soft shadow as in `draw_line`, not the engine's whole-pixel one.
-    let soft = super::font::styled();
-    let keys: Vec<(char, Glyph)> = items.iter().map(|(g, _, _, _, shadow)| (*g, if *shadow && !soft { Glyph::GuiShadow } else { Glyph::Gui })).collect();
-    let meshes = crate::span("gl.meshes", || super::meshes::glyphs(&keys));
     let clip = super::defer::clip();
-    if soft {
-        for (k, (_, at, scale, colour, shadow)) in items.iter().enumerate() {
-            let Some(mesh) = meshes[k].filter(|_| *shadow) else { continue };
+    let main_kind = if cfg.shadow && !soft { Glyph::GuiShadow } else { Glyph::Gui };
+    // A smooth font: the soft shadow as in `draw_line`, not the engine's whole-pixel one.
+    if soft && cfg.shadow {
+        for it in items {
+            let Some(mesh) = shaded[it.j] else { continue };
             for (o, share) in SOFT_SHADOW {
-                let dark = (((*colour >> 24) as f32 * share) as u32) << 24;
-                super::defer::push(Prim { mesh, at: *at, scale: *scale, shadow_off: Some(o), argb: dark, clip, fallback: None });
+                let dark = (((it.argb >> 24) as f32 * share) as u32) << 24;
+                super::defer::push(Prim { mesh, at: it.at, scale: it.scale, shadow_off: Some(o), argb: dark, clip, fallback: None });
             }
         }
     }
-    for (k, (g, at, scale, colour, shadow)) in items.iter().enumerate() {
-        match meshes[k] {
-            Some(mesh) => super::defer::push(Prim { mesh, at: *at, scale: *scale, shadow_off: None, argb: *colour, clip, fallback: Some(Fallback::Glyph { key: keys[k], shadow: *shadow }) }),
+    let mut count = 0u64;
+    for it in items {
+        let c = chars[it.j];
+        if let Some((gat, gscale, gargb)) = it.glow {
+            count += 1;
+            match plain[it.j] {
+                Some(mesh) => super::defer::push(Prim { mesh, at: gat, scale: gscale, shadow_off: None, argb: gargb, clip, fallback: Some(Fallback::Glyph { key: (c, Glyph::Gui), shadow: false }) }),
+                None => {
+                    let mut b = [0u8; 4];
+                    d.text_scaled(c.encode_utf8(&mut b), gat, gscale, gargb, false);
+                }
+            }
+        }
+        count += 1;
+        match shaded[it.j] {
+            Some(mesh) => super::defer::push(Prim { mesh, at: it.at, scale: it.scale, shadow_off: None, argb: it.argb, clip, fallback: Some(Fallback::Glyph { key: (c, main_kind), shadow: cfg.shadow }) }),
             None => {
                 let mut b = [0u8; 4];
-                d.text_scaled(g.encode_utf8(&mut b), *at, *scale, *colour, *shadow);
+                d.text_scaled(c.encode_utf8(&mut b), it.at, it.scale, it.argb, cfg.shadow);
             }
         }
     }
-    crate::perf_count(items.len() as u64);
+    crate::perf_count(count);
     if !super::defer::deferring() {
         super::defer::flush(d);
     }
@@ -824,7 +1115,9 @@ fn draw_card(d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap) {
     let [gw, gh] = d.size();
     let s = cfg.hud_scale;
     let w = (176.0 * s).clamp(160.0, gw * 0.8).round();
-    let rows = rows(&*d, cfg, snap, (w - 16.0) / 0.7).map(|(r, _)| r).unwrap_or_default();
+    let mut guard = BufGuard::take();
+    let _ = rows_cached(&*d, cfg, snap, (w - 16.0) / 0.7, &mut guard.0);
+    let rows = &guard.0[..];
     let idx = match &snap.status {
         Status::Ready(t) => t.line_at(snap.lyric_time),
         _ => None,
@@ -860,7 +1153,7 @@ fn draw_card(d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap) {
         let top = y + 6.0 + header + 4.0;
         let clip = [x + 1.0, top - 1.0, w - 2.0, body + 2.0];
         let _ = super::defer::scissored(d, clip, &mut |d: &mut dyn DrawContext| {
-            draw_rows(d, cfg, &pal, &rows, x + w / 2.0, top, fade_in, 1.0, secs, now, &mut anim);
+            draw_rows(d, cfg, &pal, rows, x + w / 2.0, top, fade_in, 1.0, secs, now, &mut anim);
         });
     }
     d.fill([x + 1.0, y + h - 3.0, w - 2.0, 2.0], argb(0xFFFFFF, 0.15));
@@ -1021,11 +1314,11 @@ pub fn draw_preview(d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap, [x, y, w, h
         None => {
             let mut r = Vec::new();
             if around_rows && layout != Layout::Strip {
-                r.push(Row { text: lines[(i + 2) % 3].clone(), scale: 0.75, rgb: cfg.text, alpha: 0.55, fill: None });
+                r.push(mk_row(&*d, cfg, &lines[(i + 2) % 3], 0.75, cfg.text, 0.55, None));
             }
-            r.push(Row { text: lines[i].clone(), scale: 1.0, rgb: cfg.text, alpha: 1.0, fill: Some(fill) });
+            r.push(mk_row(&*d, cfg, &lines[i], 1.0, cfg.text, 1.0, Some(fill)));
             if around_rows {
-                r.push(Row { text: lines[(i + 1) % 3].clone(), scale: 0.75, rgb: cfg.text, alpha: 0.55, fill: None });
+                r.push(mk_row(&*d, cfg, &lines[(i + 1) % 3], 0.75, cfg.text, 0.55, None));
             }
             r
         }
@@ -1092,6 +1385,60 @@ pub fn draw_preview(d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap, [x, y, w, h
             let sx = x + w * (0.12 + 0.76 * ((k as f32 * 0.37 + t * 0.03).fract()));
             let sy = y + 4.0 + (h - 14.0) * ((k as f32 * 0.61).fract());
             d.fill([sx, sy, 1.0, 1.0], argb(0xFFFFFF, a * 0.9));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The cached rows' per-frame fill is the formula `track_rows` used to compute inline.
+    #[test]
+    fn cached_fill_matches_the_old_formula() {
+        for (fill, rows) in [(0.0f32, vec![(10usize, 0usize)]), (0.37, vec![(10, 0), (6, 10)]), (0.8, vec![(12, 0), (9, 12)]), (1.0, vec![(5, 0)])] {
+            let total: usize = rows.iter().map(|r| r.0).sum::<usize>().max(1);
+            for (k, &(len, before)) in rows.iter().enumerate() {
+                // A first row may carry a "❚❚ " prefix of 3 chars.
+                for prefix in [0usize, 3] {
+                    let prefix = if k == 0 { prefix } else { 0 };
+                    let text_chars = len + prefix;
+                    let row_fill = ((fill * total as f32 - before as f32) / len.max(1) as f32).clamp(0.0, 1.0);
+                    let old = if prefix > 0 { (prefix as f32 + row_fill * len as f32) / text_chars as f32 } else { row_fill };
+                    let new = cur_fill(fill, total, &FillRow { at: k, len, before, text_chars });
+                    assert_eq!(old, new);
+                }
+            }
+        }
+    }
+
+    /// The row buffer keeps its capacity from frame to frame (no allocation on a cache hit).
+    #[test]
+    fn row_buffer_keeps_capacity() {
+        {
+            let mut g = BufGuard::take();
+            g.0.reserve(16);
+        }
+        let g = BufGuard::take();
+        assert!(g.0.capacity() >= 16 && g.0.is_empty());
+    }
+
+    /// The same key means the same rows; any setting that changes a row changes the key.
+    #[test]
+    fn rows_key_equality() {
+        let k = RowsKey { track: 1, epoch: 2, idx: Some(3), font: 0, styled: false, scale: 1.0f32.to_bits(), width: 320.0f32.to_bits(), text: 0xFFFFFF, shadow: true, playing: true, lines_shown: 3, prev_next: true };
+        assert!(k == k.clone());
+        for other in [
+            RowsKey { idx: Some(4), ..k.clone() },
+            RowsKey { epoch: 9, ..k.clone() },
+            RowsKey { font: 1, ..k.clone() },
+            RowsKey { playing: false, ..k.clone() },
+            RowsKey { scale: 1.5f32.to_bits(), ..k.clone() },
+            RowsKey { width: 400.0f32.to_bits(), ..k.clone() },
+            RowsKey { shadow: false, ..k.clone() },
+            RowsKey { lines_shown: 5, ..k.clone() },
+        ] {
+            assert!(k != other);
         }
     }
 }

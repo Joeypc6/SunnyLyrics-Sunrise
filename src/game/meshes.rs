@@ -98,6 +98,7 @@ pub fn glyphs(keys: &[(char, Glyph)]) -> Vec<Option<TextMeshRef>> {
 
 /// A glyph draw answered stale: make it again.
 pub fn forget_glyph(k: (char, Glyph)) {
+    bump();
     DRAW_ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let Some(c) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         c.glyphs.remove(&k);
@@ -105,11 +106,34 @@ pub fn forget_glyph(k: (char, Glyph)) {
 }
 
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+
+/// Bumped whenever a mesh a caller may hold a copy of can be gone: a stale draw (`forget*`), a new font, a sweep that
+/// destroyed some. Callers that keep `TextMeshRef`s between frames (the HUD's row cache) drop them when it moves.
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Hook calls so far (`prepare` runs once per hook call): callers that keep refs look the meshes up again now and then,
+/// so the sweep sees them used.
+static FRAME_NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub fn generation() -> u64 {
+    GENERATION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn frame_now() -> u64 {
+    FRAME_NOW.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+fn bump() {
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Hook calls a held mesh ref may go without a lookup (well under `KEEP_FRAMES`).
+pub const REFRESH_FRAMES: u64 = 64;
 /// Meshes to destroy on the next `prepare` (the lyric font changed).
 static DROPPED: Mutex<Vec<TextMeshRef>> = Mutex::new(Vec::new());
 
 /// The lyric font changed: every mesh is made again in the new font.
 pub fn forget_all() {
+    bump();
     let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(c) = g.as_mut() {
         let mut dropped = DROPPED.lock().unwrap_or_else(|e| e.into_inner());
@@ -122,6 +146,7 @@ pub fn forget_all() {
 
 /// Drop the world meshes (lines and glyphs) so they are made again: the world font's resolution changed.
 pub fn forget_world() {
+    bump();
     let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(c) = g.as_mut() {
         let mut dropped = DROPPED.lock().unwrap_or_else(|e| e.into_inner());
@@ -177,6 +202,7 @@ pub fn get(key: &str, text: impl FnOnce() -> Text, options: impl FnOnce() -> Wor
 
 /// A draw answered stale: forget the mesh, so it's made again.
 pub fn forget(key: &str) {
+    bump();
     DRAW_ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     if let Some(c) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
         c.map.remove(key);
@@ -210,6 +236,7 @@ pub fn prepare(host: &dyn ClientHost) {
         let c = g.get_or_insert_with(Cache::default);
         c.frame += 1;
         let frame = c.frame;
+        FRAME_NOW.store(frame, Relaxed);
         let n = c.want.len().min(MAKE_PER_CALL);
         let mut want: Vec<_> = c.want.drain(..n).collect();
         // Glyphs are small: up to 4x as many a call.
@@ -242,6 +269,9 @@ pub fn prepare(host: &dyn ClientHost) {
         }
         (want, old)
     };
+    if !old.is_empty() {
+        bump();
+    }
     if t0.is_some() {
         DESTROYED.fetch_add(old.len() as u64, Relaxed);
     }
@@ -282,6 +312,7 @@ pub fn prepare(host: &dyn ClientHost) {
         };
         if let Some(e) = old {
             // Made twice (queued again before the first was stored): keep one.
+            bump();
             let _ = e.mesh.destroy(host);
         }
     }

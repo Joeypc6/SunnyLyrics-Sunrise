@@ -12,7 +12,7 @@ use super::meshes::Glyph;
 /// What to draw by hand when a mesh turns out stale or the group is refused.
 pub enum Fallback {
     /// A lyric line (its mesh key, "g<shadow><text>"), and whether the engine's shadow was asked for.
-    Line { key: String, shadow: bool },
+    Line { key: std::sync::Arc<str>, shadow: bool },
     /// One glyph.
     Glyph { key: (char, Glyph), shadow: bool },
 }
