@@ -333,7 +333,7 @@ static FONT_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::
 
 thread_local! {
     /// Pre-computed texts by (shadow, text), dropped when the font changes.
-    static PRE: RefCell<(u64, bool, std::collections::HashMap<(bool, String), Rc<Pre>>)> = RefCell::new((0, false, Default::default()));
+    static PRE: RefCell<(u64, bool, [std::collections::HashMap<Arc<str>, Rc<Pre>>; 2])> = RefCell::new((0, false, Default::default()));
     /// The rows of the line on show (`rows_cached`).
     static ROW_CACHE: RefCell<Option<RowsCached>> = const { RefCell::new(None) };
     /// The row buffer the ribbon draws from, kept between frames.
@@ -344,14 +344,14 @@ fn pre_for(d: &dyn DrawContext, text: &str, shadow: bool) -> Rc<Pre> {
     let (epoch, styled) = (FONT_EPOCH.load(std::sync::atomic::Ordering::Relaxed), super::font::styled());
     PRE.with(|p| {
         let mut p = p.borrow_mut();
-        if p.0 != epoch || p.1 != styled || p.2.len() > 512 {
+        if p.0 != epoch || p.1 != styled || p.2[0].len() + p.2[1].len() > 512 {
             *p = (epoch, styled, Default::default());
         }
-        if let Some(r) = p.2.get(&(shadow, text.to_string())) {
+        if let Some(r) = p.2[usize::from(shadow)].get(text) {
             return r.clone();
         }
         let r = Rc::new(Pre::new(d, text, shadow));
-        p.2.insert((shadow, text.to_string()), r.clone());
+        p.2[usize::from(shadow)].insert(r.text.clone(), r.clone());
         r
     })
 }
@@ -942,7 +942,35 @@ const TOAST_STAY: f32 = 5000.0;
 
 /// `text` cut with "…" to fit `max` px at `scale`, measured in the lyric font it is drawn in (2026-12-06: a card title
 /// in the Sign font ran past the card's edge).
-fn ellipsize(d: &dyn DrawContext, text: &str, scale: f32, max: f32) -> String {
+/// Strings made from a text, by (text, a, b): kept while they are asked for each frame (the strip and compact layouts
+/// cut or prefix the same text every frame). Dropped when the font changes.
+fn memo_str(text: &str, a: u32, b: u32, make: impl FnOnce() -> String) -> Arc<str> {
+    thread_local! {
+        static STRS: RefCell<(u64, Vec<(String, u32, u32, Arc<str>)>)> = const { RefCell::new((0, Vec::new())) };
+    }
+    let epoch = FONT_EPOCH.load(std::sync::atomic::Ordering::Relaxed);
+    STRS.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.0 != epoch {
+            *c = (epoch, Vec::new());
+        }
+        if let Some(e) = c.1.iter().find(|e| e.1 == a && e.2 == b && e.0 == text) {
+            return e.3.clone();
+        }
+        let out: Arc<str> = Arc::from(make());
+        if c.1.len() >= 16 {
+            c.1.remove(0);
+        }
+        c.1.push((text.to_string(), a, b, out.clone()));
+        out
+    })
+}
+
+fn ellipsize(d: &dyn DrawContext, text: &str, scale: f32, max: f32) -> Arc<str> {
+    memo_str(text, scale.to_bits(), max.to_bits(), || ellipsize_now(d, text, scale, max))
+}
+
+fn ellipsize_now(d: &dyn DrawContext, text: &str, scale: f32, max: f32) -> String {
     if line_width(d, text) * scale <= max {
         return text.to_string();
     }
@@ -1038,6 +1066,33 @@ fn mmss(ms: i64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
+/// The corner card's time and "by" strings, formatted again only when the second, the song, the party or play/pause
+/// changes (not every frame).
+fn card_text(snap: &Snap, song: &Arc<crate::engine::Song>) -> (Arc<str>, Arc<str>) {
+    type Key = (usize, usize, i64, i64, bool);
+    thread_local! {
+        static CARD_TEXT: RefCell<Option<(Key, Arc<str>, Arc<str>)>> = const { RefCell::new(None) };
+    }
+    let key: Key = (Arc::as_ptr(song) as usize, snap.party.as_ref().map_or(0, |p| Arc::as_ptr(p) as usize), snap.position.max(0) / 1000, song.duration_ms.max(0) / 1000, snap.playing);
+    CARD_TEXT.with(|c| {
+        let mut c = c.borrow_mut();
+        if let Some((k, t, b)) = c.as_ref()
+            && *k == key
+        {
+            return (t.clone(), b.clone());
+        }
+        let time = if song.duration_ms > 0 { format!("{} / {}", mmss(snap.position), mmss(song.duration_ms)) } else { mmss(snap.position) };
+        let time = if snap.playing { time } else { format!("❚❚ {time}") };
+        let by = match &snap.party {
+            Some(p) if !p.is_host => format!("{} · {}", super::tr("sunnylyrics.hud.party", "Party"), p.host),
+            _ => song.artist.clone(),
+        };
+        let (t, b): (Arc<str>, Arc<str>) = (time.into(), by.into());
+        *c = Some((key, t.clone(), b.clone()));
+        (t, b)
+    })
+}
+
 /// The now-playing card (2026-11-27 feedback): cover, title, artist and time in the top-right or top-left corner.
 /// It slides in when a song starts and out 5 s later, or stays while music plays ("Keep the card shown"). Drawn even
 /// when the lyrics are hidden.
@@ -1080,18 +1135,13 @@ pub fn draw_corner(host: &dyn ClientHost, d: &mut dyn DrawContext, cfg: &Cfg, sn
     let text_x = x + TOAST_H;
     let text_w = TOAST_W - TOAST_H - 6.0;
     let since = snap.song_age;
-    let title_w = line_width(&*d, &song.title);
-    marquee(d, [text_x, y + 4.0, text_w, 12.0], title_w, since, &mut |d, tx| draw_line(d, &song.title, [tx, y + 6.0], 1.0, argb(theme::TEXT, a), true));
-    let time = if song.duration_ms > 0 { format!("{} / {}", mmss(snap.position), mmss(song.duration_ms)) } else { mmss(snap.position) };
-    let time = if snap.playing { time } else { format!("❚❚ {time}") };
-    let tw = line_width(&*d, &time) * 0.75;
-    let by = match &snap.party {
-        Some(p) if !p.is_host => format!("{} · {}", super::tr("sunnylyrics.hud.party", "Party"), p.host),
-        _ => song.artist.clone(),
-    };
-    let artist_w = line_width(&*d, &by) * 0.75;
-    marquee(d, [text_x, y + 16.0, text_w, 9.0], artist_w, since, &mut |d, tx| draw_line(d, &by, [tx, y + 17.0], 0.75, argb(theme::TEXT2, a), false));
-    draw_line(d, &time, [x + TOAST_W - 6.0 - tw, y + 26.0], 0.75, argb(theme::MUTED, a), false);
+    let tpre = pre_for(&*d, &song.title, true);
+    marquee(d, [text_x, y + 4.0, text_w, 12.0], tpre.width, since, &mut |d, tx| draw_row_line(d, &tpre, [tx, y + 6.0], 1.0, argb(theme::TEXT, a)));
+    let (time, by) = card_text(snap, song);
+    let (tpre2, bpre) = (pre_for(&*d, &time, false), pre_for(&*d, &by, false));
+    let tw = tpre2.width * 0.75;
+    marquee(d, [text_x, y + 16.0, text_w, 9.0], bpre.width * 0.75, since, &mut |d, tx| draw_row_line(d, &bpre, [tx, y + 17.0], 0.75, argb(theme::TEXT2, a)));
+    draw_row_line(d, &tpre2, [x + TOAST_W - 6.0 - tw, y + 26.0], 0.75, argb(theme::MUTED, a));
     let secs = snap.position as f32 / 1000.0;
     crate::span("c.eq", || equaliser(d, text_x, y + 32.0, 6.0, snap.playing, secs, theme::ACCENT_HI, a));
     if let Some(f) = progress(snap) {
@@ -1148,10 +1198,9 @@ fn draw_card(d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap) {
     }
     let tw = w - 32.0 - 24.0;
     let since = snap.song_age;
-    let title_w = line_width(&*d, &song.title);
-    marquee(d, [x + 31.0, y + 5.0, tw, 12.0], title_w, since, &mut |d, tx| draw_line(d, &song.title, [tx, y + 7.0], 1.0, argb(0xFFFFFF, dim), true));
-    let artist_w = line_width(&*d, &song.artist) * 0.75;
-    marquee(d, [x + 31.0, y + 17.0, tw, 9.0], artist_w, since, &mut |d, tx| draw_line(d, &song.artist, [tx, y + 18.0], 0.75, argb(0xB8B8C4, dim), false));
+    let (tpre, apre) = (pre_for(&*d, &song.title, true), pre_for(&*d, &song.artist, false));
+    marquee(d, [x + 31.0, y + 5.0, tw, 12.0], tpre.width, since, &mut |d, tx| draw_row_line(d, &tpre, [tx, y + 7.0], 1.0, argb(0xFFFFFF, dim)));
+    marquee(d, [x + 31.0, y + 17.0, tw, 9.0], apre.width * 0.75, since, &mut |d, tx| draw_row_line(d, &apre, [tx, y + 18.0], 0.75, argb(0xB8B8C4, dim)));
     let secs = snap.lyric_time as f32 / 1000.0;
     equaliser(d, x + w - 20.0, y + 24.0, 14.0, snap.playing, secs, pal[0], dim);
     if !rows.is_empty() {
@@ -1185,8 +1234,9 @@ fn draw_strip(d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap) {
     let [gw, gh] = d.size();
     let (big, small) = (cfg.hud_scale * 1.4, cfg.hud_scale * 0.85);
     let line = &t.lines[i];
-    let text = if line.text.is_empty() { "♪".to_string() } else { ellipsize(&*d, &line.text, big, gw - 24.0) };
-    let next = t.lines.get(i + 1).map(|n| ellipsize(&*d, &n.text, small, gw - 24.0)).unwrap_or_default();
+    let text = ellipsize(&*d, if line.text.is_empty() { "♪" } else { &line.text }, big, gw - 24.0);
+    let next = t.lines.get(i + 1).map(|n| ellipsize(&*d, &n.text, small, gw - 24.0)).filter(|n| !n.is_empty());
+    let tpre = pre_for(&*d, &text, cfg.shadow);
     let h = line_h() * big + line_h() * small + 12.0;
     let y = match cfg.anchor {
         Anchor::Top => 4.0,
@@ -1199,22 +1249,22 @@ fn draw_strip(d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap) {
         d.fill([0.0, y, gw, h], argb(0x000000, cfg.bg_opacity));
         d.fill([0.0, y, gw, 1.0], argb(accent, 0.6 * dim));
     }
-    let tw = line_width(&*d, &text) * big;
+    let tw = tpre.width * big;
     let tx = (gw - tw) / 2.0 + cfg.hud_x;
     let ty = y + 4.0;
-    draw_line(d, &text, [tx, ty], big, argb(cfg.text, dim), cfg.shadow);
+    draw_row_line(d, &tpre, [tx, ty], big, argb(cfg.text, dim));
     if !t.estimated && !line.text.is_empty() {
         let f = karaoke::fill(line, t.lines.get(i + 1).map(|n| n.time_ms), snap.word_time);
         if f > 0.0 {
             let sung_w = tw * f + 0.5;
-            let clip = if crate::logic::style::rtl(&text) { [tx + tw - sung_w, y, sung_w, h] } else { [tx, y, sung_w, h] };
-            let (t2, shadow) = (text.clone(), cfg.shadow);
-            let _ = super::defer::scissored(d, clip, &mut |d: &mut dyn DrawContext| draw_line(d, &t2, [tx, ty], big, argb(accent, dim), shadow));
+            let clip = if tpre.rtl { [tx + tw - sung_w, y, sung_w, h] } else { [tx, y, sung_w, h] };
+            let _ = super::defer::scissored(d, clip, &mut |d: &mut dyn DrawContext| draw_row_line(d, &tpre, [tx, ty], big, argb(accent, dim)));
         }
     }
-    if !next.is_empty() {
-        let nw = line_width(&*d, &next) * small;
-        draw_line(d, &next, [(gw - nw) / 2.0 + cfg.hud_x, ty + line_h() * big + 3.0], small, argb(cfg.text, 0.55 * dim), cfg.shadow);
+    if let Some(next) = &next {
+        let npre = pre_for(&*d, next, cfg.shadow);
+        let nw = npre.width * small;
+        draw_row_line(d, &npre, [(gw - nw) / 2.0 + cfg.hud_x, ty + line_h() * big + 3.0], small, argb(cfg.text, 0.55 * dim));
     }
     if let Some(f) = progress(snap) {
         d.fill([0.0, y + h - 1.0, gw * f, 1.0], argb(accent, 0.8 * dim));
@@ -1238,8 +1288,9 @@ fn draw_compact(d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap) {
     };
     let text = ellipsize(&*d, &text, s, gw * 0.7);
     let prefix = "♪ ";
-    let full = format!("{prefix}{text}");
-    let tw = line_width(&*d, &full) * s;
+    let full = memo_str(&text, u32::MAX, 0, || format!("{prefix}{text}"));
+    let fpre = pre_for(&*d, &full, cfg.shadow);
+    let tw = fpre.width * s;
     let (w, h) = (tw + 12.0, line_h() * s + 5.0);
     let (x, y) = place(cfg, gw, gh, w, h);
     let pal = card_palette(cfg, snap);
@@ -1248,17 +1299,16 @@ fn draw_compact(d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap) {
         d.fill([x, y, w, h], argb(0x000000, cfg.bg_opacity));
     }
     let ty = y + 3.0;
-    draw_line(d, &full, [x + 6.0, ty], s, argb(cfg.text, dim), cfg.shadow);
+    draw_row_line(d, &fpre, [x + 6.0, ty], s, argb(cfg.text, dim));
     if let Some(f) = fill
         && f > 0.0
     {
-        let pw = line_width(&*d, prefix) * s;
+        let pw = pre_for(&*d, prefix, cfg.shadow).width * s;
         let sung_w = (tw - pw) * f + 0.5;
         // Right to left: the game puts the "♪ " prefix at the right end and the line runs leftwards from it.
         let clip = if crate::logic::style::rtl(&text) { [x + 6.0 + tw - pw - sung_w, y, sung_w, h] } else { [x + 6.0 + pw, y, sung_w, h] };
         let colour = argb(if cfg.style.animated() { pal[0] } else { hl(cfg) }, dim);
-        let (full2, shadow) = (full.clone(), cfg.shadow);
-        let _ = super::defer::scissored(d, clip, &mut |d: &mut dyn DrawContext| draw_line(d, &full2, [x + 6.0, ty], s, colour, shadow));
+        let _ = super::defer::scissored(d, clip, &mut |d: &mut dyn DrawContext| draw_row_line(d, &fpre, [x + 6.0, ty], s, colour));
     }
     if let Some(f) = progress(snap) {
         d.fill([x, y + h - 1.0, w * f, 1.0], argb(pal[0], 0.9 * dim));
@@ -1454,5 +1504,19 @@ mod tests {
         ] {
             assert!(k != other);
         }
+    }
+
+    /// A string made from a text is made once and handed out again as the same allocation.
+    #[test]
+    fn memo_str_hits_share_one_allocation() {
+        let mut made = 0;
+        let a = memo_str("some title", 7, 9, || {
+            made += 1;
+            "some title…".to_string()
+        });
+        let b = memo_str("some title", 7, 9, || unreachable!());
+        assert!(Arc::ptr_eq(&a, &b) && made == 1);
+        let c = memo_str("some title", 8, 9, || "other".to_string());
+        assert_eq!(&*c, "other");
     }
 }

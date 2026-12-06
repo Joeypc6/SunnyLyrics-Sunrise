@@ -16,8 +16,10 @@ struct State {
 
 static STATE: Mutex<State> = Mutex::new(State { shown: None, created: false });
 
-fn id() -> Option<Identifier> {
-    Identifier::parse_namespaced(ID)
+/// The cover's texture id, parsed once.
+fn id() -> Option<&'static Identifier> {
+    static PARSED: std::sync::OnceLock<Option<Identifier>> = std::sync::OnceLock::new();
+    PARSED.get_or_init(|| Identifier::parse_namespaced(ID)).as_ref()
 }
 
 /// Client tick: upload a new cover when the song's art changes.
