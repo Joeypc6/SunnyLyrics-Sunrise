@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.1-alpha.4
+
+For Sunrise Dev 814d486.
+
+- Smooth lyrics in the world: the mod draws its own text from distance fields, so lines stay sharp up close and far away.
+- Ten lyric fonts (Neon, Neon script, Arcade, Terminal, Pixel, Sign, Retro, Handwritten, Marker, Space), each with matching fonts for Arabic, Cyrillic, Japanese, Chinese and Korean.
+- Arabic letters are full size in every font, and right-to-left lines whose brackets were typed for the eye are repaired.
+- World lines come along when you fly up or down instead of sliding the other way.
+- Placements Ahead and Sky: each new line goes where you can read it and always fits the screen.
+- Colours from the surroundings: world lyrics take on the colour of what is around you.
+- Settings with a live preview, switches and dropdown lists; long song titles scroll; text stays inside its borders.
+- The panel cats react when clicked; choose your cats and your music app.
+- macOS: Spotify and Apple Music detection (not yet tested on a Mac).
+- Linux: Spotify request credentials go to curl through stdin.
+
 ## 0.1.1-alpha.3
 
 For Sunrise Dev 814d486.

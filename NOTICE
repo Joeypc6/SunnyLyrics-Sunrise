@@ -14,7 +14,7 @@ Cat art by xmilon (Sunrise team), from Sunrise (The Sunrise contributors), used 
 Kopuz support follows Kopuz's public API description (https://github.com/Kopuz-org/kopuz, EUPL-1.2). No Kopuz code is
 included.
 
-Lyric fonts (assets/sunnylyrics/font/*.ttf), unmodified, each under its own licence (assets/sunnylyrics/font/licenses, *.ofl.txt and marker.license.txt):
+Lyric fonts (assets/sunnylyrics/font/*.ttf), unmodified but for the glyph copies below, each under its own licence (assets/sunnylyrics/font/licenses, *.ofl.txt and marker.license.txt):
   neon.ttf         Tilt Neon, Copyright The Tilt Project Authors. SIL Open Font License 1.1.
   neon_script.ttf  Neonderthaw, Copyright The Neonderthaw Project Authors. SIL Open Font License 1.1.
   arcade.ttf       Press Start 2P, Copyright 2012 The Press Start 2P Project Authors. SIL Open Font License 1.1.
@@ -34,6 +34,10 @@ Noto Kufi Arabic, Exo 2, Tiny5, Comfortaa Bold); Arabic presentation-form cmap e
 own glyphs (Marhey, Lemonada, Katibeh, Lalezar, Changa; no outlines changed); the Japanese, Chinese, Tiny5 and Pangolin
 files subset to the characters used. The bold Comfortaa instance is renamed "Sunny Fallback Rounded", as the Reserved
 Font Name requires; Comfortaa, Marck Script and Russo One are otherwise shipped unmodified.
+Glyph copies (2026-12-06): in every Arabic font, DotGothic16, Reggae One, RocknRoll One, Yomogi, Neonderthaw
+(neon_script) and Bungee (sign), each character that shared a glyph with another now has its own glyph, a one-part
+reference to the same outline, so the game finds every character; Changa, Katibeh, Lalezar, Lemonada and Marhey also
+gain an isolated hamza (U+FE80) referencing their own hamza. No outlines changed.
   ar_amiri          Amiri, Copyright 2010-2022 The Amiri Project Authors.
   ar_changa         Changa, Copyright 2018 The Changa Project Authors.
   ar_katibeh        Katibeh, Copyright 2015, 2016 KB-Studio, Lasse Fister, Eduardo Tunni.
