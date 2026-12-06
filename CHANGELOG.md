@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.3 (unreleased)
+
+For Sunrise Dev 814d486.
+
+- Performance: much less work per frame. Each line's layout is kept instead of redone, nothing is drawn when nothing is visible, the song state is shared between the HUD and the world, there are fewer draw calls, and the card's colour swatch draws with fewer fills. Numbers in PARITY.md.
+- Settings: grouped into sections with an aligned column, scrolling with a scrollbar, and a highlight on the row under the mouse.
+- Smoother motion: the HUD fades in and out, the settings screen fades open, and the progress bar glides over a seek instead of jumping.
+- New "Reduce motion" option turns the fades, slides and gliding bar off.
+
 ## 0.1.2
 
 For Sunrise Dev 814d486.

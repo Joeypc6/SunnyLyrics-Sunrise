@@ -2,7 +2,7 @@
 
 # Sunny Lyrics
 
-**0.1.2** targets Sunrise Dev `814d486`. The [published v0.1.0 download](https://github.com/Joeypc6/SunnyLyrics-Sunrise/releases/tag/v0.1.0) targets Dev `ba1f24e`.
+**0.1.3** targets Sunrise Dev `814d486`. The [published v0.1.0 download](https://github.com/Joeypc6/SunnyLyrics-Sunrise/releases/tag/v0.1.0) targets Dev `ba1f24e`.
 
 ![Arabic lyrics on the HUD with the karaoke fill and the same line floating in the world](docs/site/1-arabic.jpg)
 
@@ -27,6 +27,7 @@ on your HUD and floating in the world around you.
 - On the HUD (Ribbon, Card, Compact, Floating, Karaoke strip), in the world (Ahead or Sky: each new line goes where you can read it), or both; world text drawn smooth at any distance.
 - Ten lyric fonts with matching Arabic, Cyrillic, Japanese and Chinese fonts; styles Classic, Vibrant, Rainbow, Album colours and Scene; colours from the surroundings.
 - Settings in Options > Mods; keys ' (show/hide) and ; (Lyrics panel); a W guide page.
+- Reduce motion (Settings > Behaviour): turns off the HUD fades, the line slides, the gliding progress bar and the settings fade, so everything changes at once.
 
 ## Verification
 
