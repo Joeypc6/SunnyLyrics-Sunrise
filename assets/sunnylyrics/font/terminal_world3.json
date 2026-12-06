@@ -1,0 +1,58 @@
+{
+  "providers": [
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:terminal.ttf",
+      "size": 12,
+      "oversample": 20.67,
+      "shift": [
+        0,
+        0
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:ar_notokufi.ttf",
+      "size": 8.96,
+      "oversample": 27.68,
+      "shift": [
+        0,
+        0
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:cyr_tiny5.ttf",
+      "size": 10.67,
+      "oversample": 23.24,
+      "shift": [
+        0,
+        0
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:cjk_dotgothic16.ttf",
+      "size": 9.32,
+      "oversample": 26.61,
+      "shift": [
+        0,
+        0
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:zh_zcoolqingkehuangyou.ttf",
+      "size": 9.0,
+      "oversample": 27.56,
+      "shift": [
+        0,
+        0
+      ]
+    },
+    {
+      "type": "reference",
+      "id": "minecraft:default"
+    }
+  ]
+}

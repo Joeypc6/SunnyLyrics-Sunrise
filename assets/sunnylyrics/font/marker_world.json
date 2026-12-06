@@ -4,10 +4,50 @@
       "type": "ttf",
       "file": "sunnylyrics:marker.ttf",
       "size": 11,
-      "oversample": 11.0,
+      "oversample": 11.64,
       "shift": [
         0,
         1
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:ar_lalezar.ttf",
+      "size": 15.02,
+      "oversample": 8.52,
+      "shift": [
+        0,
+        1
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:cyr_pangolin.ttf",
+      "size": 11.42,
+      "oversample": 11.21,
+      "shift": [
+        0,
+        1
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:cjk_reggaeone.ttf",
+      "size": 12.32,
+      "oversample": 10.39,
+      "shift": [
+        0,
+        1.5
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:zh_zcoolkuaile.ttf",
+      "size": 12.84,
+      "oversample": 9.97,
+      "shift": [
+        0,
+        1.5
       ]
     },
     {

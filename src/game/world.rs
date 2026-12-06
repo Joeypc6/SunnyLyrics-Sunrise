@@ -15,7 +15,11 @@ use std::sync::Mutex;
 /// pixels, each row this many font pixels high.
 const TEXT_SCALE: f64 = 3.125;
 const WRAP_PX: f32 = 110.0;
-const ROW_PX: f64 = 10.0;
+const ROW_PX_PLAIN: f64 = 10.0;
+/// A row's height in font pixels: taller with a styled font (its CJK and Arabic fallbacks reach higher).
+fn row_px() -> f64 {
+    if super::font::styled() { 13.0 } else { ROW_PX_PLAIN }
+}
 /// Ahead: how far either side of the view a line goes (degrees, 65-100% of it, the sides taking turns) and how much
 /// its height varies (blocks either way).
 const SIDE_SPREAD: f64 = 50.0;
@@ -214,7 +218,9 @@ fn unit(seed: u64) -> f64 {
 fn place_ahead(eye: [f64; 3], yaw: f64, (right, seed): (bool, u64), (distance, height): (f64, f64), speed: f64, view: &View) -> ([f64; 3], f64, f64) {
     let base = distance.max(1.0);
     let dist = base + (speed * SPEED_LEAD_S).min(MAX_LEAD);
-    let up = height + (unit(seed ^ 0x5555) * 2.0 - 1.0) * HEIGHT_JITTER;
+    // Never so high that the line's top is out of a level view (a near distance: 2026-12-06 PC run, the line sat
+    // above the screen).
+    let up = (height + (unit(seed ^ 0x5555) * 2.0 - 1.0) * HEIGHT_JITTER).min(base * view.tan_v() - LINE_TOP - view.pad - 0.05);
     // Never further round than leaves the whole line on screen in a level view (its size grows with the distance, so
     // checking at the set distance is enough).
     let rows = (up + LINE_TOP, up + LINE_TOP - view.tall);
@@ -232,7 +238,7 @@ fn place_sky(eye: [f64; 3], yaw: f64, step: usize, distance: f64, seed: u64, vie
     let wanted = [0.0, 1.0, -1.0][step % 3] * SKY_SPREAD + (unit(seed) * 2.0 - 1.0) * SKY_JITTER;
     let turn = view.max_turn(wanted, view.half_width * wide_k, SKY_RADIUS, (0.0, 0.0), true);
     let (ahead, _) = outer_end(turn, view.half_width * wide_k, SKY_RADIUS, true);
-    let height = SKY_HEIGHT.min(ahead * view.tan_v() - LINE_TOP * wide_k - DRIFT_ROOM).max(0.0);
+    let height = SKY_HEIGHT.min(ahead * view.tan_v() - (LINE_TOP + view.pad) * wide_k - DRIFT_ROOM).max(0.0);
     let v = dir(yaw + turn, 0.0);
     ([eye[0] + v[0] * SKY_RADIUS, eye[1] + height, eye[2] + v[2] * SKY_RADIUS], SKY_RADIUS.hypot(height) / distance.max(1.0))
 }
@@ -258,6 +264,9 @@ struct View {
     h_half: f64,
     half_width: f64,
     tall: f64,
+    /// Room kept over the line's top for glyphs that reach above their row (blocks at the set distance and full
+    /// size): the styled fonts' CJK and Arabic fallbacks do (PC shots fixes-ui9, the first row cut at the top).
+    pad: f64,
 }
 
 impl View {
@@ -267,7 +276,7 @@ impl View {
         let (px, py) = (camera.projection[0] as f64, camera.projection[5] as f64);
         let aspect = if px.abs() > 1e-6 && py.is_finite() { (py / px).abs().clamp(0.5, 4.0) } else { 16.0 / 9.0 };
         let h_half = (v_half.to_radians().tan() * aspect).atan().to_degrees();
-        View { v_half, h_half, half_width, tall }
+        View { v_half, h_half, half_width, tall, pad: 0.0 }
     }
 
     fn tan_h(&self) -> f64 {
@@ -295,14 +304,15 @@ impl View {
                 Placement::Ahead => {
                     // The top stays `LINE_TOP` over the point whatever the size, so only the width and the bottom
                     // row decide.
-                    let bottom = height - HEIGHT_JITTER + LINE_TOP - self.tall * k;
+                    let low = (height - HEIGHT_JITTER).min(distance.max(1.0) * self.tan_v() - LINE_TOP - self.pad - 0.05);
+                    let bottom = low + LINE_TOP - self.tall * k;
                     self.fits(0.0, self.half_width * k, distance.max(1.0), (bottom, bottom), false)
                 }
                 Placement::Sky => {
                     let wide_k = SKY_RADIUS.hypot(SKY_HEIGHT) / distance.max(1.0);
                     let (ahead, _) = outer_end(0.0, self.half_width * k * wide_k, SKY_RADIUS, true);
                     self.fits(0.0, self.half_width * k * wide_k, SKY_RADIUS, (0.0, 0.0), true)
-                        && (self.tall * k + LINE_TOP) * wide_k + DRIFT_ROOM <= ahead * self.tan_v() * 2.0
+                        && (self.tall * k + LINE_TOP + self.pad) * wide_k + DRIFT_ROOM <= ahead * self.tan_v() * 2.0
                 }
             };
             if ok {
@@ -486,15 +496,19 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
             && !track.lines[i].text.is_empty()
         {
             let seed = (track.lines[i].time_ms as u64).wrapping_mul(31) ^ snap.epoch;
-            let rows = wrap(&track.lines[i].text, text_px);
+            // Measured with the font the line is drawn in (the estimate from the HUD's glyphs runs short for other
+            // scripts and styled fonts: rows ran off the sides, PC shot fixes-ui8).
+            let measure = |s: &str| d.text_width(&super::font::world_text(s)).max(text_px(s) * 0.5);
+            let rows = wrap(&track.lines[i].text, measure);
             // The widest row's half width in blocks at the set distance (a name tag's font pixel is 0.025 blocks).
-            let widest = rows.iter().map(|r| text_px(r)).fold(0.0f32, f32::max) as f64;
+            let widest = rows.iter().map(|r| measure(r)).fold(0.0f32, f32::max) as f64;
             let px = 0.025 * TEXT_SCALE * cfg.text_size;
-            let fit = View::of(view.camera, widest / 2.0 * px, rows.len() as f64 * ROW_PX * px);
+            let mut fit = View::of(view.camera, widest / 2.0 * px, rows.len() as f64 * row_px() * px);
+            fit.pad = if super::font::styled() { 5.0 } else { 1.0 } * px;
             // Too big to be all on screen even straight ahead (a large text size, a narrow or short window): smaller,
             // so no row runs off the top or the sides (PC shot 2026-12-06 09.58.15).
             let shrink = fit.shrink(cfg.placement, cfg.world_distance, cfg.world_height);
-            let fit = View { half_width: fit.half_width * shrink, tall: fit.tall * shrink, ..fit };
+            let fit = View { half_width: fit.half_width * shrink, tall: fit.tall * shrink, pad: fit.pad * shrink, ..fit };
             let (at, scale, sky) = match cfg.placement {
                 Placement::Sky => {
                     let step = w.sky_step;
@@ -511,7 +525,17 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
                 }
             };
             w.glide_left = [0.0; 3];
-            w.line = Some(Line { rows, at, scale: TEXT_SCALE * cfg.text_size * scale * shrink, sky });
+            let sc = TEXT_SCALE * cfg.text_size * scale * shrink;
+            // How tall one font pixel of this line shows (screen pixels): the world font copy sharp enough for it.
+            let dist = ((at[0] - eye[0]).powi(2) + (at[1] - eye[1]).powi(2) + (at[2] - eye[2]).powi(2)).sqrt().max(0.5);
+            let tan_half = 1.0 / (view.camera.projection[5] as f64).abs().max(1e-3);
+            let screen_h = f64::from(super::font::WINDOW_H.load(std::sync::atomic::Ordering::Relaxed));
+            let font_px = 0.025 * sc / dist / tan_half * screen_h / 2.0;
+            let mut seen: Vec<char> = track.lines[i].text.chars().filter(|c| !c.is_whitespace()).collect();
+            seen.sort_unstable();
+            seen.dedup();
+            super::font::pick_world_tier(font_px as f32, seen.len());
+            w.line = Some(Line { rows, at, scale: sc, sky });
         }
     } else if let (Some(before), Some(_)) = (last_eye, w.line.as_ref()) {
         // Moving: a teleport glides the line after you; fast travel carries it along (level only).
@@ -583,7 +607,7 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
     let tau = std::f64::consts::TAU;
     let sc = line.scale;
     let n = line.rows.len();
-    let row_gap = ROW_PX * 0.025 * sc;
+    let row_gap = row_px() * 0.025 * sc;
     // The line's middle (its top is 0.5 over `at`).
     let mid = [line.at[0], line.at[1] + 0.5 - row_gap * n as f64 / 2.0, line.at[2]];
     let f = if line.sky { sky_facing(eye, mid) } else { Facing::view(cam_yaw, cam_pitch) };
@@ -721,7 +745,7 @@ mod tests {
 
     /// A view wide and tall enough that nothing is held back.
     fn wide() -> View {
-        View { v_half: 89.0, h_half: 89.0, half_width: 0.0, tall: 0.0 }
+        View { v_half: 89.0, h_half: 89.0, half_width: 0.0, tall: 0.0, pad: 0.0 }
     }
 
     /// At the default 70° field of view and 16:9, in a level view, every new Ahead and Sky line projects all on
@@ -731,7 +755,7 @@ mod tests {
         let v_half: f64 = 35.0;
         let h_half = (v_half.to_radians().tan() * 16.0 / 9.0).atan().to_degrees();
         let px = 0.025 * TEXT_SCALE;
-        let view = View { v_half, h_half, half_width: 55.0 * px, tall: 3.0 * ROW_PX * px };
+        let view = View { v_half, h_half, half_width: 55.0 * px, tall: 3.0 * row_px() * px, pad: 0.0 };
         let (tan_h, tan_v) = (h_half.to_radians().tan(), v_half.to_radians().tan());
         for seed in 0..50u64 {
             for right in [true, false] {
@@ -760,7 +784,7 @@ mod tests {
         let v_half: f64 = 35.0;
         let h_half = (v_half.to_radians().tan() * 21.0 / 9.0).atan().to_degrees();
         let px = 0.025 * TEXT_SCALE;
-        let normal = View { v_half, h_half, half_width: 40.0 * px, tall: 2.0 * ROW_PX * px };
+        let normal = View { v_half, h_half, half_width: 40.0 * px, tall: 2.0 * row_px() * px, pad: 0.0 };
         assert_eq!(normal.shrink(Placement::Ahead, 15.0, 2.5), 1.0);
         let big = View { half_width: normal.half_width * 3.0, tall: normal.tall * 12.0, ..normal };
         for placement in [Placement::Ahead, Placement::Sky] {

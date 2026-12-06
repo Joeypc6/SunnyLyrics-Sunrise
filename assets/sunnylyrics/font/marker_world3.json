@@ -1,0 +1,58 @@
+{
+  "providers": [
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:marker.ttf",
+      "size": 11,
+      "oversample": 22.55,
+      "shift": [
+        0,
+        1
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:ar_lalezar.ttf",
+      "size": 15.02,
+      "oversample": 16.51,
+      "shift": [
+        0,
+        1
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:cyr_pangolin.ttf",
+      "size": 11.42,
+      "oversample": 21.72,
+      "shift": [
+        0,
+        1
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:cjk_reggaeone.ttf",
+      "size": 12.32,
+      "oversample": 20.13,
+      "shift": [
+        0,
+        1.5
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:zh_zcoolkuaile.ttf",
+      "size": 12.84,
+      "oversample": 19.31,
+      "shift": [
+        0,
+        1.5
+      ]
+    },
+    {
+      "type": "reference",
+      "id": "minecraft:default"
+    }
+  ]
+}

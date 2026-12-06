@@ -1,0 +1,58 @@
+{
+  "providers": [
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:retro.ttf",
+      "size": 11,
+      "oversample": 16.73,
+      "shift": [
+        0,
+        1
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:ar_lemonada.ttf",
+      "size": 9.63,
+      "oversample": 19.11,
+      "shift": [
+        0,
+        1
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:cyr_sunnyrounded_bold.ttf",
+      "size": 10.02,
+      "oversample": 18.36,
+      "shift": [
+        0,
+        1
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:cjk_rocknrollone.ttf",
+      "size": 10.72,
+      "oversample": 17.16,
+      "shift": [
+        0,
+        1
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:zh_zcoolkuaile.ttf",
+      "size": 11.18,
+      "oversample": 16.46,
+      "shift": [
+        0,
+        1
+      ]
+    },
+    {
+      "type": "reference",
+      "id": "minecraft:default"
+    }
+  ]
+}

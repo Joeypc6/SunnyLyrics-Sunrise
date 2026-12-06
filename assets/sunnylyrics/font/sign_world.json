@@ -4,7 +4,47 @@
       "type": "ttf",
       "file": "sunnylyrics:sign.ttf",
       "size": 10,
-      "oversample": 12.0,
+      "oversample": 12.8,
+      "shift": [
+        0,
+        1
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:ar_notokufi_heavy.ttf",
+      "size": 10.44,
+      "oversample": 12.26,
+      "shift": [
+        0,
+        1
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:cyr_russoone.ttf",
+      "size": 10.41,
+      "oversample": 12.3,
+      "shift": [
+        0,
+        1
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:cjk_delagothicone.ttf",
+      "size": 13.22,
+      "oversample": 9.68,
+      "shift": [
+        0,
+        2
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:zh_zcoolqingkehuangyou.ttf",
+      "size": 10.56,
+      "oversample": 12.12,
       "shift": [
         0,
         1

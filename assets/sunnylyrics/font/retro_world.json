@@ -4,7 +4,47 @@
       "type": "ttf",
       "file": "sunnylyrics:retro.ttf",
       "size": 11,
-      "oversample": 11.0,
+      "oversample": 11.64,
+      "shift": [
+        0,
+        1
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:ar_lemonada.ttf",
+      "size": 9.63,
+      "oversample": 13.29,
+      "shift": [
+        0,
+        1
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:cyr_sunnyrounded_bold.ttf",
+      "size": 10.02,
+      "oversample": 12.77,
+      "shift": [
+        0,
+        1
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:cjk_rocknrollone.ttf",
+      "size": 10.72,
+      "oversample": 11.94,
+      "shift": [
+        0,
+        1
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:zh_zcoolkuaile.ttf",
+      "size": 11.18,
+      "oversample": 11.45,
       "shift": [
         0,
         1

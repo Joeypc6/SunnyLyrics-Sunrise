@@ -4,10 +4,40 @@
       "type": "ttf",
       "file": "sunnylyrics:handwritten.ttf",
       "size": 11,
-      "oversample": 11.0,
+      "oversample": 11.64,
       "shift": [
         0,
         0
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:ar_katibeh.ttf",
+      "size": 15.8,
+      "oversample": 8.1,
+      "shift": [
+        0,
+        0
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:cjk_mochiypopone.ttf",
+      "size": 14.55,
+      "oversample": 8.8,
+      "shift": [
+        0,
+        0.5
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:zh_zcoolkuaile.ttf",
+      "size": 15.8,
+      "oversample": 8.1,
+      "shift": [
+        0,
+        0.5
       ]
     },
     {

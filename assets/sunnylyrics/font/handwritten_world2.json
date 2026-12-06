@@ -1,0 +1,48 @@
+{
+  "providers": [
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:handwritten.ttf",
+      "size": 11,
+      "oversample": 16.73,
+      "shift": [
+        0,
+        0
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:ar_katibeh.ttf",
+      "size": 15.8,
+      "oversample": 11.65,
+      "shift": [
+        0,
+        0
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:cjk_mochiypopone.ttf",
+      "size": 14.55,
+      "oversample": 12.65,
+      "shift": [
+        0,
+        0.5
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:zh_zcoolkuaile.ttf",
+      "size": 15.8,
+      "oversample": 11.65,
+      "shift": [
+        0,
+        0.5
+      ]
+    },
+    {
+      "type": "reference",
+      "id": "minecraft:default"
+    }
+  ]
+}

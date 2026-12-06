@@ -4,6 +4,7 @@
 //! - **Listening parties**: the server's parties (join, leave, end, start); the host changes the song, pauses, skips
 //!   and moves ±10 s; a member picks their party player (off, Spotify, Kopuz).
 //! - **Settings**: every setting, in tabs. The Mods screen's Config button opens this page.
+//!
 //! Vanilla buttons and fields are mounted in `screen_init_post`; everything else is drawn in the background pass.
 
 use super::settings::{self, Def, Kind, MOD_ID, PAGES, PartyPlayer};
@@ -323,14 +324,17 @@ fn draw_main(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenView
     heading(d, [x, t], w, &tr("sunnylyrics.panel.now_playing", "Now playing"));
     match &snap.song {
         Some(song) => {
-            d.text(&fit(&*d, &song.title, w), [x, t + 12.0], SUNNY, true);
+            let since = snap.song_age;
+            let title_w = d.text_width(&song.title);
+            super::hud::marquee(d, [x, t + 11.0, w, 10.0], title_w, since, &mut |d, tx| d.text(&song.title, [tx, t + 12.0], SUNNY, true));
             let by_line = match (song.artist.is_empty(), song.album.is_empty()) {
                 (false, false) => format!("{} — {}", song.artist, song.album),
                 (false, true) => song.artist.clone(),
                 (true, false) => song.album.clone(),
                 (true, true) => String::new(),
             };
-            d.text(&fit(&*d, &by_line, w), [x, t + 23.0], WHITE, true);
+            let by_w = d.text_width(&by_line);
+            super::hud::marquee(d, [x, t + 22.0, w, 10.0], by_w, since, &mut |d, tx| d.text(&by_line, [tx, t + 23.0], WHITE, true));
             let time = if song.duration_ms > 0 { format!("{} / {}", mmss(snap.position), mmss(song.duration_ms)) } else { mmss(snap.position) };
             let time = if snap.playing { time } else { format!("❚❚ {time}") };
             let tw = d.text_width(&time);
@@ -762,13 +766,32 @@ fn segments(cx: f32, y: f32, n: usize) -> Vec<[f32; 4]> {
 /// A dropdown's option rows for its field: below it, or above when the window has no room below.
 /// More than eight options go in two columns (the second to the left of the field).
 fn drop_rects(win: Win, field: [f32; 4], n: usize) -> Vec<[f32; 4]> {
-    let cols = if n > 8 { 2 } else { 1 };
-    let per = n.div_ceil(cols);
-    let h = per as f32 * OPT_H + 4.0;
+    // The list stays between the tabs and the footer buttons (2026-12-06 shot: at GUI scale 5 it opened up over the
+    // tabs, which draw on top of it): more columns when it is short of room, lower rows only as a last resort.
+    let (top, bottom) = (win.top() + 23.0, win.foot() - 6.0);
+    let room = (bottom - top).max(OPT_H + 4.0);
+    let width = win.cw();
+    let max_cols = ((width + 2.0) / 62.0).floor().max(1.0) as usize;
     let below = field[1] + BTN_H + 1.0;
-    let y0 = if below + h <= win.foot() - 6.0 { below } else { (field[1] - 1.0 - h).max(win.y + TITLE_H + 2.0) };
-    let cw = field[2] - 4.0;
-    (0..n).map(|i| [field[0] + 2.0 - (cols - 1 - i / per) as f32 * (cw + 2.0), y0 + 2.0 + (i % per) as f32 * OPT_H, cw, OPT_H]).collect()
+    let list_h = |cols: usize| n.div_ceil(cols) as f32 * OPT_H + 4.0;
+    // Fewest columns that open it below or above its field; else the fewest that fit at all, over the field.
+    let base = if n > 8 { 2 } else { 1 }.min(max_cols);
+    let clear = (base..=max_cols).find(|&c| below + list_h(c) <= bottom || field[1] - 1.0 - list_h(c) >= top);
+    let cols = clear.unwrap_or_else(|| (base..=max_cols).find(|&c| list_h(c) <= room).unwrap_or(max_cols));
+    let per = n.div_ceil(cols);
+    let oh = OPT_H.min(((room - 4.0) / per as f32).floor()).max(9.0);
+    let h = per as f32 * oh + 4.0;
+    let cw = (field[2] - 4.0).min(((width + 2.0) / cols as f32).floor() - 2.0);
+    let above = field[1] - 1.0 - h;
+    let y0 = if below + h <= bottom {
+        below
+    } else if above >= top {
+        above
+    } else {
+        (bottom - h).max(top)
+    };
+    let right = field[0] + field[2] - 2.0;
+    (0..n).map(|i| [right - (cols - i / per) as f32 * (cw + 2.0) + 2.0, y0 + 2.0 + (i % per) as f32 * oh, cw, oh]).collect()
 }
 
 /// The control column's rect for row `i`.
@@ -1169,9 +1192,10 @@ fn draw_settings(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &Screen
                 d.fill(*r, theme::argb(theme::TEXT, 0.1));
             }
             let colour = if k == now || on { SUNNY } else { WHITE };
-            d.text(&fit(&*d, &tr(opts[k].0, opts[k].1), r[2] - 18.0), [r[0] + 6.0, r[1] + 4.0], colour, true);
+            let ty = r[1] + ((r[3] - 8.0) / 2.0).floor().max(0.0);
+            fit_text(d, &tr(opts[k].0, opts[k].1), [r[0] + 6.0, ty], r[2] - 18.0, colour);
             if k == now {
-                d.text("✓", [r[0] + r[2] - 10.0, r[1] + 4.0], SUNNY, false);
+                d.text("✓", [r[0] + r[2] - 10.0, ty], SUNNY, false);
             }
         }
     }

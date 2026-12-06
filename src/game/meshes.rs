@@ -111,6 +111,28 @@ pub fn forget_all() {
     }
 }
 
+/// Drop the world meshes (lines and glyphs) so they are made again: the world font's resolution changed.
+pub fn forget_world() {
+    let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(c) = g.as_mut() {
+        let mut dropped = DROPPED.lock().unwrap_or_else(|e| e.into_inner());
+        let lines: Vec<String> = c.map.keys().filter(|k| k.starts_with('n')).cloned().collect();
+        for k in lines {
+            if let Some(e) = c.map.remove(&k) {
+                dropped.push(e.mesh);
+            }
+        }
+        let glyphs: Vec<(char, Glyph)> = c.glyphs.keys().filter(|k| k.1.world()).copied().collect();
+        for k in glyphs {
+            if let Some(e) = c.glyphs.remove(&k) {
+                dropped.push(e.mesh);
+            }
+        }
+        c.want.retain(|w| !w.0.starts_with('n'));
+        c.want_glyphs.retain(|k| !k.1.world());
+    }
+}
+
 /// Hook calls (two a frame: the GUI and the world) a mesh may go unused before it is destroyed (about 4 s at 60 fps).
 const KEEP_FRAMES: u64 = 480;
 /// Most meshes made in one hook call, so a page of new lines doesn't hitch a frame.

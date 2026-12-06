@@ -293,6 +293,13 @@ fn row_pieces(d: &dyn WorldDrawContext, row: &str, show: usize) -> std::sync::Ar
             st.font = Some(crate::logic::arabic::KERN_FONT.to_string());
             Text::literal(k).with_style(st)
         };
+        // Arabic in one of the mod's fonts: one string the game shapes, drawn by the font's Arabic fallback.
+        if super::font::styled() && crate::logic::arabic::applies(row) {
+            let full = d.text_width(&super::font::text(row));
+            let t = super::font::text(&row.chars().take(show).collect::<String>());
+            let left = full - d.text_width(&t);
+            return (full, vec![(t.clone(), left)], (t, left));
+        }
         // Arabic-script rows: one string the game shapes, its joins closed by the font's pull marks.
         if let Some(k) = crate::logic::arabic::kerned_logical(row, show) {
             let full = crate::logic::arabic::laid_out(row, usize::MAX, measure).map_or_else(|| measure(row), |l| l.0);

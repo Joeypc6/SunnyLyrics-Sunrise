@@ -11,6 +11,36 @@
       ]
     },
     {
+      "type": "ttf",
+      "file": "sunnylyrics:ar_notokufi_heavy.ttf",
+      "size": 9.23,
+      "oversample": 4.0,
+      "shift": [
+        0,
+        -1
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:cjk_dotgothic16.ttf",
+      "size": 9.67,
+      "oversample": 4.0,
+      "shift": [
+        0,
+        -1
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:zh_zcoolqingkehuangyou.ttf",
+      "size": 9.0,
+      "oversample": 4.0,
+      "shift": [
+        0,
+        -1.5
+      ]
+    },
+    {
       "type": "reference",
       "id": "minecraft:default"
     }

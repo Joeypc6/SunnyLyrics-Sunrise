@@ -11,6 +11,36 @@
       ]
     },
     {
+      "type": "ttf",
+      "file": "sunnylyrics:ar_katibeh.ttf",
+      "size": 15.8,
+      "oversample": 4.0,
+      "shift": [
+        0,
+        0
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:cjk_mochiypopone.ttf",
+      "size": 14.55,
+      "oversample": 4.0,
+      "shift": [
+        0,
+        0.5
+      ]
+    },
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:zh_zcoolkuaile.ttf",
+      "size": 15.8,
+      "oversample": 4.0,
+      "shift": [
+        0,
+        0.5
+      ]
+    },
+    {
       "type": "reference",
       "id": "minecraft:default"
     }

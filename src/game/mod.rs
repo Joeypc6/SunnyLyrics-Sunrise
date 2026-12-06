@@ -156,6 +156,9 @@ static SPOTIFY_SIG: Mutex<Option<(bool, bool, bool, String)>> = Mutex::new(None)
 
 pub fn client_tick(host: &mut dyn ClientHost) {
     resolve_lang(&*host);
+    if let Some([_, h]) = host.window_size() {
+        font::WINDOW_H.store(h.max(1), Ordering::Relaxed);
+    }
     let cfg = settings::refresh(&*host);
     if !FOLDER_READY.swap(true, Ordering::Relaxed) {
         // The player's lyrics folder, with a README on first start (spec 01 "Local file").

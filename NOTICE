@@ -26,3 +26,35 @@ Lyric fonts (assets/sunnylyrics/font/*.ttf), unmodified, each under its own lice
   marker.ttf       Permanent Marker, Copyright Font Diner. Apache License 2.0.
   space.ttf        Orbitron, Copyright The Orbitron Project Authors. SIL Open Font License 1.1.
   From Google Fonts (https://github.com/google/fonts).
+
+Fallback fonts for Arabic, Cyrillic, Japanese and Chinese lyrics (assets/sunnylyrics/font/ar_*, cyr_*, cjk_*, zh_*.ttf),
+each under the SIL Open Font License 1.1 (its text in assets/sunnylyrics/font/licenses/<file>.ofl.txt), from Google
+Fonts (https://github.com/google/fonts). Changes: static instances cut from variable fonts (Changa, Lemonada, Marhey,
+Noto Kufi Arabic, Exo 2, Tiny5, Comfortaa Bold); Arabic presentation-form cmap entries added that point at each font's
+own glyphs (Marhey, Lemonada, Katibeh, Lalezar, Changa; no outlines changed); the Japanese, Chinese, Tiny5 and Pangolin
+files subset to the characters used. The bold Comfortaa instance is renamed "Sunny Fallback Rounded", as the Reserved
+Font Name requires; Comfortaa, Marck Script and Russo One are otherwise shipped unmodified.
+  ar_amiri          Amiri, Copyright 2010-2022 The Amiri Project Authors.
+  ar_changa         Changa, Copyright 2018 The Changa Project Authors.
+  ar_katibeh        Katibeh, Copyright 2015, 2016 KB-Studio, Lasse Fister, Eduardo Tunni.
+  ar_lalezar        Lalezar, Copyright 2015 The Lalezar Project Authors.
+  ar_lemonada       Lemonada, Copyright 2011 The Lemonada Project Authors.
+  ar_marhey         Marhey, Copyright 2022 The Marhey Project Authors.
+  ar_notokufi(_heavy) Noto Kufi Arabic, Copyright 2022 The Noto Project Authors.
+  cjk_delagothicone Dela Gothic One, Copyright 2020 The Dela Gothic Project Authors.
+  cjk_dotgothic16   DotGothic16, Copyright 2020 The DotGothic16 Project Authors.
+  cjk_mochiypopone  Mochiy Pop One, Copyright 2020 The Mochiypop Project Authors.
+  cjk_reggaeone     Reggae One, Copyright 2020 The Reggae Project Authors.
+  cjk_rocknrollone  RocknRoll One, Copyright 2020 The RocknRoll Project Authors.
+  cjk_yomogi        Yomogi, Copyright 2020 The Yomogi Project Authors.
+  cjk_zenmarugothic Zen Maru Gothic, Copyright 2021 The Zen Maru Gothic Project Authors.
+  cyr_comfortaa     Comfortaa, Copyright 2011 The Comfortaa Project Authors, Reserved Font Name "Comfortaa".
+  cyr_sunnyrounded_bold  "Sunny Fallback Rounded", a bold instance of Comfortaa (same copyright).
+  cyr_exo2          Exo 2, Copyright 2013 The Exo 2 Project Authors.
+  cyr_marckscript   Marck Script, Copyright (c) 2011 Denis Masharov & Marck Fogel, Reserved Font Name "Marck Script".
+  cyr_pangolin      Pangolin, Copyright 2016 The Pangolin Project Authors.
+  cyr_russoone      Russo One, Copyright (c) 2011-2012 Jovanny Lemonad, Reserved Font Name "Russo".
+  cyr_tiny5         Tiny5, Copyright 2022-2024 The Tiny5 Project Authors.
+  zh_longcang       Long Cang, Copyright 2018 The Long Cang Project Authors.
+  zh_zcoolkuaile    ZCOOL KuaiLe, Copyright 2018 The ZCOOL KuaiLe Project Authors.
+  zh_zcoolqingkehuangyou ZCOOL QingKe HuangYou, Copyright 2018 The ZCOOL QingKe HuangYou Project Authors.

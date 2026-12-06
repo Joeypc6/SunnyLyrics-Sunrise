@@ -637,18 +637,27 @@ pub fn click(m: [f32; 2]) -> bool {
         if world.heart.is_some() {
             return true;
         }
+        let roll = random(&mut world.seed);
         let c = &mut world.cats[i];
-        if c.walk.is_some() {
-            return true;
+        // Walking (2026-12-06: "clicking on a walking cat does nothing"): it stops where it is, still facing the way
+        // it went, and looks up at you, or blinks, yawns or stretches. Its next walk takes it home.
+        if let Some((from, to, _)) = c.walk.take() {
+            c.facing_left = to < from;
+            c.state = SIT;
+            c.next_at = now + 2500;
         }
-        let name = match c.state {
-            SIT => "look at you",
-            LOAF => "slow blink",
-            _ => "ear flick",
+        // Most often it looks at you; now and then something else it does in that pose.
+        let names: &[&str] = match c.state {
+            SIT => &["look at you", "look at you", "slow blink", "yawn", "big stretch"],
+            LOAF => &["slow blink", "slow blink", "yawn"],
+            _ => &["ear flick", "ear flick", "dream"],
         };
         let Some(coat) = coat(c.coat) else { return true };
-        if let Some(k) = coat.clips.iter().position(|a| a.name == name && a.from == c.state) {
+        let first = ((roll * names.len() as f32) as usize).min(names.len() - 1);
+        let found = (0..names.len()).map(|j| names[(first + j) % names.len()]).find_map(|name| coat.clips.iter().position(|a| a.name == name && a.from == c.state));
+        if let Some(k) = found {
             c.idle = None;
+            c.reversed = false;
             c.playing = Some((k, now));
         }
         return true;
@@ -659,6 +668,23 @@ pub fn click(m: [f32; 2]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A walking cat that is clicked stops where it is, sits facing the way it went and plays a reaction.
+    #[test]
+    fn a_clicked_walking_cat_stops_and_reacts() {
+        let now = crate::platform::now_ms();
+        let mut w = World::new(now, false);
+        w.cats[0].walk = Some((0.0, 30.0, now - 200));
+        w.cats[0].offset = 5.0;
+        w.rects[0] = [100.0, 100.0, 48.0, 35.0];
+        *WORLD.lock().unwrap() = Some(w);
+        assert!(click([124.0, 120.0]), "the click hits the cat");
+        let g = WORLD.lock().unwrap();
+        let c = &g.as_ref().unwrap().cats[0];
+        assert!(c.walk.is_none(), "the walk stops");
+        assert_eq!((c.state, c.offset, c.facing_left), (SIT, 5.0, false), "sitting where it stopped, facing on");
+        assert!(c.playing.is_some(), "a reaction plays");
+    }
 
     #[test]
     fn t_cat_anim() {
