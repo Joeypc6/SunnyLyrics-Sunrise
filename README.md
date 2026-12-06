@@ -2,7 +2,7 @@
 
 # Sunny Lyrics
 
-**0.1.1 alpha.4** targets Sunrise Dev `814d486`. The [published v0.1.0 download](https://github.com/Joeypc6/SunnyLyrics-Sunrise/releases/tag/v0.1.0) targets Dev `ba1f24e`.
+**0.1.1** targets Sunrise Dev `814d486`. The [published v0.1.0 download](https://github.com/Joeypc6/SunnyLyrics-Sunrise/releases/tag/v0.1.0) targets Dev `ba1f24e`.
 
 ![Arabic lyrics on the HUD with the karaoke fill and the same line floating in the world](docs/site/1-arabic.jpg)
 
@@ -28,7 +28,7 @@ on your HUD and floating in the world around you.
 - Ten lyric fonts with matching Arabic, Cyrillic, Japanese and Chinese fonts; styles Classic, Vibrant, Rainbow, Album colours and Scene; colours from the surroundings.
 - Settings in Options > Mods; keys ' (show/hide) and ; (Lyrics panel); a W guide page.
 
-## Alpha verification
+## Verification
 
 One matched Windows run at 120 FPS added 0.204 ms to client tick plus render while idle and 0.146 ms while walking and turning. Integrated server mean tick time increased by 0.038 ms idle and 0.141 ms walking. Both client results and the walking server result exceeded the 0.1 ms budget. The run did not establish which hitches came from Sunny Lyrics.
 

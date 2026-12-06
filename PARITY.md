@@ -1,16 +1,16 @@
 # Sunny Lyrics: completeness audit
 
-Audited 2026-12-05 against the mod's own plan (Sunny Lyrics is a clean-room original, so there is no Java mod to match). Each status rests on the code plus tests or in-game evidence from the Windows PC (a Linux VM run counts only for Linux-only rows); a feature with no evidence on a current build is marked Untested. The current release is v0.1.1-alpha.2 for Sunrise Dev 814d486.
+Audited 2026-12-05 against the mod's own plan (Sunny Lyrics is a clean-room original, so there is no Java mod to match). Each status rests on the code plus tests or in-game evidence from the Windows PC (a Linux VM run counts only for Linux-only rows); a feature with no evidence on a current build is marked Untested. Updated 2026-12-06. The current release is v0.1.1 for Sunrise Dev 814d486.
 
-**Score: 37 of 42 rows work = 88%.**
+**Score: 38 of 42 rows work = 90%.**
 
-Rows with evidence from source 7025bc9, 1db42b5 or 29c7a79 (Sync, Offline and error states, Readable in every situation, Performance) were tested on the development source, ahead of the code in this repository. Their fixes ship in the next update.
+Rows with evidence from source 7025bc9, 1db42b5 or 29c7a79 (Sync, Offline and error states, Readable in every situation, Performance) were tested on the development source; that code is in this repository and ships in v0.1.1.
 
 | Area | Feature | Status | Evidence / notes |
 |---|---|---|---|
 | Source | Windows song detection (system media controls) | Works | In game on Dev 814d486 with a media fixture, 2026-12-03 |
 | Source | Spotify desktop app | Works | In game with real Spotify songs, 2026-11-28/29 |
-| Source | Browsers and other players | Untested | A silent page in Edge registered no media session in testing; no real browser check |
+| Source | Browsers and other players | Works | In game on the Windows PC, 2026-12-06 (development build lyrics814-ui5): a YouTube song playing in Chrome was detected (Chrome icon on the card, title and artist) and its synced lyrics shown in the world. Other players: every scripted PC run plays its song through a Windows media player session |
 | Source | Linux song detection (`playerctl`) | Works | Linux VM run 20261205-125609 on Dev 814d486, current development source (a VM run counts for Linux-only rows, user, 2026-12-05): an MPRIS player's song found through `playerctl`, 59 synced lines from LRCLIB on the HUD, and the panel's play/pause and +10 s reach the player (its log: paused, playing, position +11.6 s) |
 | Source | macOS song detection | Untested | Written on the development source (29c7a79): Spotify and Apple Music through `osascript`, asking only players that are already running, with the panel controls sent to the same app. The parser and controls are unit-tested, and the mod type-checks and passes clippy for aarch64-apple-darwin. Not yet run on a Mac |
 | Source | Kopuz (song and its own lyrics) | Untested | Code only |

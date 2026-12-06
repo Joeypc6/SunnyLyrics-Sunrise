@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1
+
+For Sunrise Dev 814d486. The 0.1.1-alpha.4 build as a full release; song detection from browsers confirmed in game. Completeness 90% (PARITY.md).
+
 ## 0.1.1-alpha.4
 
 For Sunrise Dev 814d486.
