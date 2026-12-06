@@ -631,6 +631,7 @@ pub fn test_cfg() -> Cfg {
         text: 0xFFFFFF,
         highlight: 0xFFD54A,
         shadow: true,
+        reduce_motion: false,
         anchor: Anchor::Top,
         hud_x: 0.0,
         hud_y: 0.0,
