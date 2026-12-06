@@ -32,12 +32,10 @@ const MAX_LEAD: f64 = 40.0;
 /// and more of the way you move.
 const FOLLOW_START: f64 = 7.0;
 const FOLLOW_FULL: f64 = 20.0;
-/// Ahead: how far the line's height may drift from where it belongs before it catches up (blocks), how fast it
-/// catches up and settles (per second), and from how far off it settles while you stand on the ground.
-const DEAD_ZONE: f64 = 8.0;
-const CATCH_RATE: f64 = 9.0;
+/// How far a line's height may drift from where it belongs (blocks): a jump stays inside it, so the line does not bob;
+/// flying or falling further carries the line along with you. It settles back (per second) once you move level.
+const DEAD_ZONE: f64 = 1.5;
 const SETTLE_RATE: f64 = 2.5;
-const SETTLE_FROM: f64 = 1.5;
 /// A jump of the camera this far in one frame (blocks) is a teleport: the line glides after it (time constant, s), or
 /// jumps there when it is further than `GLIDE_MAX`.
 const TELEPORT_MIN: f64 = 2.5;
@@ -71,9 +69,8 @@ struct World {
     line: Option<Line>,
     last_frame: i64,
     last_eye: Option<[f64; 3]>,
-    /// Ahead: the height above the eye the line belongs at, whether it is catching up to it, and the next side.
+    /// The height above the eye the line belongs at, and (Ahead) the next side.
     above_eye: f64,
-    catching: bool,
     right_next: bool,
     /// Sky: the next turn (0 ahead, 1 right, 2 left).
     sky_step: usize,
@@ -91,7 +88,6 @@ static WORLD: Mutex<World> = Mutex::new(World {
     last_frame: 0,
     last_eye: None,
     above_eye: 0.0,
-    catching: false,
     right_next: false,
     sky_step: 0,
     glide_left: [0.0; 3],
@@ -572,13 +568,13 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
                     let step = w.sky_step;
                     w.sky_step = (step + 1) % 3;
                     let (at, k) = place_sky(eye, cam_yaw, step, cfg.world_distance, seed, &fit);
+                    w.above_eye = at[1] - eye[1];
                     (at, k, true)
                 }
                 Placement::Ahead => {
                     w.right_next = !w.right_next;
                     let (at, up, k) = place_ahead(eye, cam_yaw, (w.right_next, seed), (cfg.world_distance, cfg.world_height), speed, &fit);
                     w.above_eye = up;
-                    w.catching = false;
                     (at, k, false)
                 }
             };
@@ -627,28 +623,17 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
         } else {
             w.glide_left = [0.0; 3];
         }
-        // Ahead: the height follows you up and down past a dead zone, and settles back while you stand still.
-        let (above, mut catching) = (w.above_eye, w.catching);
-        if let Some(l) = w.line.as_mut()
-            && !l.sky
-        {
+        // The height comes along up and down past a small band (so flying never leaves the line below or above you,
+        // moving the other way), and settles back while you move level.
+        let above = w.above_eye;
+        if let Some(l) = w.line.as_mut() {
             let belongs = eye[1] + above;
+            l.at[1] = l.at[1].clamp(belongs - DEAD_ZONE, belongs + DEAD_ZONE);
             let off = l.at[1] - belongs;
-            if off.abs() > DEAD_ZONE {
-                catching = true;
-            }
-            if catching {
-                let y = (belongs + off * (-CATCH_RATE * dt_s).exp()).clamp(belongs - DEAD_ZONE, belongs + DEAD_ZONE);
-                l.at[1] = y;
-                if (y - belongs).abs() < 0.05 && vel[1].abs() < 4.0 {
-                    l.at[1] = belongs;
-                    catching = false;
-                }
-            } else if vel[1].abs() < 0.5 && off.abs() > SETTLE_FROM {
+            if vel[1].abs() < 0.5 && off.abs() > 1e-3 {
                 l.at[1] -= off * (1.0 - (-SETTLE_RATE * dt_s).exp());
             }
         }
-        w.catching = catching;
     }
     let Some(line) = w.line.as_ref() else { return };
 

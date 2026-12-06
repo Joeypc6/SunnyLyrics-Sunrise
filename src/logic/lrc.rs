@@ -173,6 +173,28 @@ pub fn clean_text(s: &str) -> String {
         .collect()
 }
 
+/// Brackets typed for the eye in a right-to-left line: lyric sites often carry `(أنا ... حيل (حيل` where the writer
+/// meant `أنا ... حيل (حيل)`, the closing bracket typed as an opening one at the line's start (it looked right in a
+/// right-to-left editor). Drawn by the bidirectional rules, such a line shows a bracket on each row, neither closed.
+/// When a right-to-left line opens a bracket kind at its start, opens it again, and never closes it, the first one
+/// becomes the closing bracket at the end (and the mirror case for a line that only closes).
+pub fn fix_rtl_brackets(text: &str) -> String {
+    if !super::style::rtl(text) {
+        return text.to_string();
+    }
+    let mut t = text.trim().to_string();
+    for (open, close) in [('(', ')'), ('[', ']'), ('{', '}')] {
+        let opens = t.matches(open).count();
+        let closes = t.matches(close).count();
+        if closes == 0 && opens >= 2 && t.starts_with(open) {
+            t = format!("{}{close}", t[open.len_utf8()..].trim_start());
+        } else if opens == 0 && closes >= 2 && t.ends_with(close) {
+            t = format!("{open}{}", t[..t.len() - close.len_utf8()].trim_end());
+        }
+    }
+    t
+}
+
 /// Parse an LRC (or plain) lyric text.
 pub fn parse(src: &str) -> Lyrics {
     let mut ly = Lyrics::default();
@@ -193,12 +215,12 @@ pub fn parse(src: &str) -> Lyrics {
         }
         if times.is_empty() {
             if !raw.trim_start().starts_with('[') {
-                untimed.push(raw.trim().to_string());
+                untimed.push(fix_rtl_brackets(raw.trim()));
             }
             continue;
         }
         let (text, marks) = strip_marks(rest.trim());
-        let text = text.trim().to_string();
+        let text = fix_rtl_brackets(text.trim());
         for t in times {
             ly.lines.push(Line { time_ms: t, text: text.clone(), marks: marks.clone() });
         }
@@ -278,6 +300,10 @@ mod tests {
         let l = parse("[00:01.00]never looked\u{200B} her\u{00A0}way\u{FEFF}\r");
         assert_eq!(l.lines[0].text, "never looked her way");
         assert_eq!(clean_text("a\u{200D}b\tc"), "ab c");
+        assert_eq!(fix_rtl_brackets("(أنا أختلف عن اللي شفتهم حيل (حيل"), "أنا أختلف عن اللي شفتهم حيل (حيل)");
+        assert_eq!(fix_rtl_brackets("حيل (حيل)"), "حيل (حيل)");
+        assert_eq!(fix_rtl_brackets("(oh) (oh"), "(oh) (oh");
+        assert_eq!(fix_rtl_brackets("(حيل"), "(حيل");
     }
 
     #[test]
