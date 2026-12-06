@@ -801,7 +801,15 @@ struct GItem {
     argb: u32,
 }
 
+/// Per-frame tables for the glyph rows, kept between frames.
+#[derive(Default)]
+struct Fx {
+    wave: Vec<f32>,
+    hues: style::Hues,
+}
+
 thread_local! {
+    static FX: RefCell<Fx> = RefCell::new(Fx::default());
     static BATCH: RefCell<Vec<GItem>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -842,6 +850,10 @@ fn draw_glyphs(
     let shaded = if cfg.shadow && !soft { pre.glyph_meshes(&info, Glyph::GuiShadow) } else { plain.clone() };
     let mut batch = BATCH.with(|b| std::mem::take(&mut *b.borrow_mut()));
     batch.clear();
+    let mut fx = FX.with(|f| std::mem::take(&mut *f.borrow_mut()));
+    let hlc = hl(cfg);
+    style::wave_table(cfg.style, secs, n, &mut fx.wave);
+    let mut cols = style::RowColours::new(cfg.style, pal, cfg.text, hlc, &mut fx.hues);
     let mut x = at[0];
     for (j, c) in chars.iter().enumerate() {
         let cw = widths[j] * scale;
@@ -852,8 +864,8 @@ fn draw_glyphs(
         let in_active = active.is_some_and(|a| j >= spans[a].0 && j < spans[a].1);
         let g = if in_active { style::pop(age) } else { 1.0 };
         let lift = if in_active { style::bounce(age) } else { 0.0 };
-        let dy = (style::wave(cfg.style, j, secs) - lift) * scale;
-        let (sung_c, unsung_c, glow_c) = style::glyph_colours(cfg.style, pal, j, n, secs, cfg.text, hl(cfg));
+        let dy = (fx.wave[j] - lift) * scale;
+        let (sung_c, unsung_c, glow_c) = cols.of(j, n, secs);
         let part = (sung - j as f32).clamp(0.0, 1.0);
         let colour = if part >= 1.0 {
             style::lighten(sung_c, style::shimmer(j, sung_count, secs))
@@ -870,6 +882,8 @@ fn draw_glyphs(
         batch.push(GItem { j, glow, at: [gx, gy], scale: gs, argb: argb(colour, alpha) });
         x += cw;
     }
+    drop(cols);
+    FX.with(|f| *f.borrow_mut() = fx);
     crate::span("gl.batch", || draw_batch(d, cfg, &batch, chars, &plain, &shaded, soft));
     BATCH.with(|b| *b.borrow_mut() = batch);
 }

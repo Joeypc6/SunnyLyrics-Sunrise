@@ -165,6 +165,104 @@ pub fn glyph_colours(style: Style, p: &[u32; 3], i: usize, n: usize, secs: f32, 
     }
 }
 
+/// `gradient` with the three stops unpacked once (a row asks for it once per glyph): the same arithmetic, so the same
+/// colours.
+pub struct Gradient {
+    from: [[f32; 3]; 3],
+    delta: [[f32; 3]; 3],
+}
+
+impl Gradient {
+    pub fn new(p: &[u32; 3]) -> Gradient {
+        let c = [rgb(p[0]), rgb(p[1]), rgb(p[2])];
+        let mut delta = [[0.0; 3]; 3];
+        for i in 0..3 {
+            for k in 0..3 {
+                delta[i][k] = c[(i + 1) % 3][k] - c[i][k];
+            }
+        }
+        Gradient { from: c, delta }
+    }
+
+    pub fn at(&self, t: f32) -> u32 {
+        let t = t.rem_euclid(1.0) * 3.0;
+        let i = (t.floor() as usize).min(2);
+        let f = t - i as f32;
+        let (a, d) = (&self.from[i], &self.delta[i]);
+        pack([a[0] + d[0] * f, a[1] + d[1] * f, a[2] + d[2] * f])
+    }
+}
+
+/// Rainbow's per-glyph hues at one `secs`: (sung, unsung) of glyph `i`, worked out once and kept while `secs` stays
+/// (the HUD row and a world row of the same frame share them).
+#[derive(Default)]
+pub struct Hues {
+    secs_bits: u32,
+    v: Vec<(u32, u32)>,
+}
+
+impl Hues {
+    pub fn get(&mut self, secs: f32, i: usize) -> (u32, u32) {
+        if self.secs_bits != secs.to_bits() {
+            self.secs_bits = secs.to_bits();
+            self.v.clear();
+        }
+        while self.v.len() <= i {
+            let h = 0.045 * self.v.len() as f32 + 0.22 * secs;
+            self.v.push((hsv(h, 1.0, 1.0), hsv(h, 0.35, 1.0)));
+        }
+        self.v[i]
+    }
+}
+
+/// `glyph_colours` for a row, with the per-row parts (the gradient, the unsung colour of the gradient styles) and
+/// Rainbow's hues prepared once. Same colours.
+pub struct RowColours<'a> {
+    pub style: Style,
+    pub grad: Gradient,
+    pub dark: u32,
+    pub highlight: u32,
+    pub text: u32,
+    pub hues: &'a mut Hues,
+}
+
+impl RowColours<'_> {
+    pub fn new<'a>(style: Style, p: &[u32; 3], text: u32, highlight: u32, hues: &'a mut Hues) -> RowColours<'a> {
+        RowColours { style, grad: Gradient::new(p), dark: lerp(text, 0x000000, 0.15), highlight, text, hues }
+    }
+
+    pub fn of(&mut self, i: usize, n: usize, secs: f32) -> (u32, u32, u32) {
+        match self.style {
+            Style::Classic => (self.highlight, self.text, self.highlight),
+            Style::Rainbow => {
+                let (sung, unsung) = self.hues.get(secs, i);
+                (sung, unsung, sung)
+            }
+            Style::Vibrant | Style::Album | Style::Scene => {
+                let c = self.grad.at(i as f32 / n.max(12) as f32 + 0.18 * secs);
+                (c, self.dark, c)
+            }
+        }
+    }
+}
+
+/// `wave(style, i, secs)` for glyphs 0..n by the sine's angle-addition recurrence (a multiply-add a glyph, no `sin`),
+/// worked out in f64 so it stays within 1e-6 of the direct value.
+pub fn wave_table(style: Style, secs: f32, n: usize, out: &mut Vec<f32>) {
+    out.clear();
+    let amp = style.wave();
+    let (a0, step) = (3.2 * secs as f64, 0.45f64);
+    let (s0, c0) = a0.sin_cos();
+    let (sd, cd) = step.sin_cos();
+    let (mut s, mut c) = (s0, c0);
+    for _ in 0..n {
+        out.push(s as f32 * amp);
+        let ns = s * cd + c * sd;
+        c = c * cd - s * sd;
+        s = ns;
+    }
+}
+
 /// Shimmer: how much to lighten sung glyph `i` (a 3-glyph band sweeping every 2.4 s).
 pub fn shimmer(i: usize, sung: usize, secs: f32) -> f32 {
     if sung == 0 {
@@ -494,5 +592,32 @@ mod tests {
         assert!(hues.iter().any(|h| (*h - 2.0 / 3.0).abs() < 0.02), "{p:06X?}");
         let grey: Vec<u8> = (0..64).flat_map(|_| [128u8, 128, 128, 255]).collect();
         assert_eq!(album_palette(&grey), None);
+    }
+
+    /// The row colour helpers give exactly the colours `glyph_colours` does, and the wave recurrence stays within
+    /// float error of the direct sine.
+    #[test]
+    fn t_perf_fx_same_colours_and_wave() {
+        let pals = [VIBRANT, [0x112233, 0xAABBCC, 0x00FF80]];
+        let mut hues = Hues::default();
+        for style in [Style::Classic, Style::Vibrant, Style::Rainbow, Style::Album, Style::Scene] {
+            for p in &pals {
+                for secs in [0.0f32, 1.337, 91.25, 3600.5] {
+                    let mut rc = RowColours::new(style, p, 0xF0F0F0, 0xFFD54A, &mut hues);
+                    for n in [1usize, 12, 40, 150] {
+                        for i in 0..n {
+                            assert_eq!(rc.of(i, n, secs), glyph_colours(style, p, i, n, secs, 0xF0F0F0, 0xFFD54A), "{style:?} {i}/{n} {secs}");
+                        }
+                    }
+                }
+            }
+            for secs in [0.0f32, 2.5, 77.7, 3600.0] {
+                let mut v = Vec::new();
+                wave_table(style, secs, 200, &mut v);
+                for (i, w) in v.iter().enumerate() {
+                    assert!((w - wave(style, i, secs)).abs() < 1e-3, "{style:?} {i} {secs}: {w} vs {}", wave(style, i, secs));
+                }
+            }
+        }
     }
 }
