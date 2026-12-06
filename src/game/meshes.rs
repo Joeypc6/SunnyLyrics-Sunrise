@@ -146,6 +146,8 @@ pub fn forget_world() {
 const KEEP_FRAMES: u64 = 480;
 /// Most meshes made in one hook call, so a page of new lines doesn't hitch a frame.
 const MAKE_PER_CALL: usize = 12;
+/// Hook calls between looks for unused meshes.
+const SWEEP_EVERY: u64 = 64;
 
 /// The mesh for `key` if it's made; otherwise it is queued (`text` and `options` are only built then).
 /// Under `SUNNYLYRICS_PERF`: misses, failed draws and failed `prepare_text` calls since the last follow probe line.
@@ -171,6 +173,18 @@ pub fn get(key: &str, text: impl FnOnce() -> Text, options: impl FnOnce() -> Wor
         c.want.push((key.to_string(), text(), options()));
     }
     None
+}
+
+/// Run `f` with the key `args` formats, built in a reused buffer (no allocation a frame once it has grown).
+pub fn keyed<R>(args: std::fmt::Arguments<'_>, f: impl FnOnce(&str) -> R) -> R {
+    use std::fmt::Write;
+    thread_local!(static BUF: std::cell::Cell<String> = const { std::cell::Cell::new(String::new()) });
+    let mut buf = BUF.with(|b| b.take());
+    buf.clear();
+    let _ = buf.write_fmt(args);
+    let r = f(&buf);
+    BUF.with(|b| b.set(buf));
+    r
 }
 
 /// A draw answered stale: forget the mesh, so it's made again.
@@ -213,11 +227,31 @@ pub fn prepare(host: &dyn ClientHost) {
         // Glyphs are small: up to 4x as many a call.
         let m = c.want_glyphs.len().min(MAKE_PER_CALL * 4);
         want.extend(c.want_glyphs.drain(..m).map(|(ch, kind)| (glyph_key(ch, kind), if kind.world() { super::font::world_text(&ch.to_string()) } else { super::font::text(&ch.to_string()) }, kind.options())));
-        let stale: Vec<String> = c.map.iter().filter(|(_, e)| frame - e.used > KEEP_FRAMES).map(|(k, _)| k.clone()).collect();
-        let mut old: Vec<TextMeshRef> = stale.iter().filter_map(|k| c.map.remove(k)).map(|e| e.mesh).collect();
-        let stale_g: Vec<(char, Glyph)> = c.glyphs.iter().filter(|(_, e)| frame - e.used > KEEP_FRAMES).map(|(k, _)| *k).collect();
-        old.extend(stale_g.iter().filter_map(|k| c.glyphs.remove(k)).map(|e| e.mesh));
-        old.append(&mut DROPPED.lock().unwrap_or_else(|e| e.into_inner()));
+        // Unused meshes are looked for every SWEEP_EVERY calls, not every frame (the 0.1 ms frame budget: two full
+        // map scans a frame); nothing is allocated when there is nothing to drop.
+        let mut old: Vec<TextMeshRef> = Vec::new();
+        if frame.is_multiple_of(SWEEP_EVERY) {
+            c.map.retain(|_, e| {
+                let keep = frame - e.used <= KEEP_FRAMES;
+                if !keep {
+                    old.push(e.mesh);
+                }
+                keep
+            });
+            c.glyphs.retain(|_, e| {
+                let keep = frame - e.used <= KEEP_FRAMES;
+                if !keep {
+                    old.push(e.mesh);
+                }
+                keep
+            });
+        }
+        {
+            let mut dropped = DROPPED.lock().unwrap_or_else(|e| e.into_inner());
+            if !dropped.is_empty() {
+                old.append(&mut dropped);
+            }
+        }
         (want, old)
     };
     if t0.is_some() {
