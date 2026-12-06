@@ -231,7 +231,7 @@ impl Life {
             playing: None,
             reversed: false,
             last: usize::MAX,
-            next_at: now + between(seed, [4000.0, 12000.0]),
+            next_at: now + between(seed, [1000.0, 4000.0]),
             offset: 0.0,
             walk: None,
             idle: None,
@@ -313,7 +313,7 @@ impl World {
         let (next_walk, next_heart) = if demo() {
             (now + 4000, now + 15000)
         } else {
-            (now + between(&mut seed, [60000.0, 180000.0]), now + between(&mut seed, [180_000.0, 360_000.0]))
+            (now + between(&mut seed, [6000.0, 15000.0]), now + between(&mut seed, [180_000.0, 360_000.0]))
         };
         World { heart: None, next_heart, cats, seed, next_walk, last_frame: now, pair, random: random_pick, rects: [[0.0; 4]; 2] }
     }
@@ -418,7 +418,7 @@ impl World {
                     }
                     c.last = k;
                     c.playing = None;
-                    c.next_at = now + between(seed, [4000.0, 12000.0]);
+                    c.next_at = now + between(seed, [1500.0, 5000.0]);
                 }
                 continue;
             }
@@ -427,7 +427,7 @@ impl World {
                 if gone >= (to - from).abs() {
                     c.offset = to;
                     c.walk = None;
-                    c.next_at = now + between(seed, [4000.0, 12000.0]);
+                    c.next_at = now + between(seed, [1500.0, 5000.0]);
                 } else {
                     c.offset = from + gone * (to - from).signum();
                 }
@@ -454,16 +454,21 @@ impl World {
             if now >= self.next_walk && c.state == SIT && room[i].abs() > 8.0 {
                 let to = if c.offset != 0.0 { 0.0 } else { room[i] * (0.5 + 0.5 * random(seed)) };
                 c.walk = Some((c.offset, to, now));
-                self.next_walk = now + if demo() { between(seed, [3000.0, 6000.0]) } else { between(seed, [60000.0, 180000.0]) };
+                self.next_walk = now + if demo() { between(seed, [3000.0, 6000.0]) } else { between(seed, [5000.0, 14000.0]) };
                 continue;
             }
             // Otherwise one of its actions, the launcher's weights; the cat drifts back to its home state.
+            let walk_due = now >= self.next_walk && room[i].abs() > 8.0;
             let options: Vec<(usize, f32)> = list
                 .iter()
                 .enumerate()
                 .filter(|(k, a)| a.from == c.state && a.weight > 0.0 && *k != c.last && a.frame_ms > 0 && a.name != "walk")
                 .filter(|(_, a)| !(home == SIT && a.name == "lie down"))
-                .map(|(k, a)| (k, a.weight * if c.state != home && a.to == home { 3.0 } else { 1.0 }))
+                .map(|(k, a)| {
+                    // Due a walk but lying or loafing: get up first (walks start sitting up).
+                    let up = if walk_due && c.state != SIT && a.to == SIT { 6.0 } else { 1.0 };
+                    (k, a.weight * up * if c.state != home && a.to == home { 3.0 } else { 1.0 })
+                })
                 .collect();
             let total: f32 = options.iter().map(|o| o.1).sum();
             let mut pick = random(seed) * total;
@@ -685,6 +690,7 @@ mod tests {
         w.advance(10, [40.0, -40.0], None);
         assert!(w.cats[1].walk.is_some());
         assert_eq!(w.frame(1, 20).map(|f| f.2), Some(true));
+        w.next_walk = i64::MAX; // (walks come every few seconds now: no walk home in this check)
         for t in (10..20_000).step_by(16) {
             w.advance(t, [40.0, -40.0], None);
         }

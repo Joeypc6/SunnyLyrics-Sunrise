@@ -819,3 +819,103 @@ fn draw_compact(d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap) {
         d.fill([x, y + h - 1.0, w * f, 1.0], argb(pal[0], 0.9 * dim));
     }
 }
+
+// ---- The settings preview (2026-12-06) ---------------------------------------------------------------------------
+
+static PREVIEW_ANIM: Mutex<Anim> = Mutex::new(Anim { word: None, word_since: 0, epoch: u64::MAX, index: None, changed_at: 0, slide: false, width: 0.0 });
+
+/// How long each sample line plays in the preview.
+const PREVIEW_LINE_MS: i64 = 3200;
+
+/// The settings panel's preview in `rect`: three sample lines (our own) looping in the current style, colours, layout
+/// and effects, over a little sky. `world`: show it as world lyrics (the World tab: glow, backdrop, colours from the
+/// surroundings) instead of the HUD layout.
+pub fn draw_preview(d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap, [x, y, w, h]: [f32; 4], world: bool) {
+    let now = crate::platform::now_ms();
+    let lines = [
+        super::tr("sunnylyrics.preview.line1", "Here comes the morning sun"),
+        super::tr("sunnylyrics.preview.line2", "Every word lights up in time"),
+        super::tr("sunnylyrics.preview.line3", "Sing along, the sky is gold"),
+    ];
+    let n = now.div_euclid(PREVIEW_LINE_MS);
+    let i = n.rem_euclid(3) as usize;
+    let since = now.rem_euclid(PREVIEW_LINE_MS) as f32;
+    let fill = (since / (PREVIEW_LINE_MS as f32 * 0.8)).clamp(0.0, 1.0);
+    // A little game view: sky over a strip of grass.
+    d.fill_gradient([x, y, w, h - 5.0], argb(0x6E9BE8, 1.0), argb(0xA8C6F5, 1.0));
+    d.fill([x, y + h - 5.0, w, 2.0], argb(0x5D9B34, 1.0));
+    d.fill([x, y + h - 3.0, w, 3.0], argb(0x79553A, 1.0));
+    let mut c = cfg.clone();
+    let around = if world && cfg.world_ambient { super::ambient::colour() } else { None };
+    if let Some(a) = around {
+        c.highlight = a;
+    }
+    let pal = match around {
+        Some(a) => crate::logic::ambient::palette(a),
+        None => palette(cfg, snap),
+    };
+    let layout = if world { Layout::Floating } else { cfg.layout };
+    let around_rows = cfg.prev_next && cfg.lines_shown > 1 && layout != Layout::Compact;
+    // Fit the widest line in the box.
+    let widest = lines.iter().map(|l| line_width(&*d, l)).fold(0.0f32, f32::max).max(1.0);
+    let big = if layout == Layout::Strip { 1.25 } else { 1.0 };
+    let s = (big * cfg.hud_scale.clamp(0.75, 1.25)).min((w - 20.0) / widest).min(if around_rows { 1.0 } else { 2.0 });
+    c.hud_scale = s;
+    let small = (s * 0.75).max(0.5);
+    let mut rows = Vec::new();
+    if around_rows && layout != Layout::Strip {
+        rows.push(Row { text: lines[(i + 2) % 3].clone(), scale: small, rgb: cfg.text, alpha: 0.55, fill: None });
+    }
+    rows.push(Row { text: lines[i].clone(), scale: s, rgb: cfg.text, alpha: 1.0, fill: Some(fill) });
+    if around_rows {
+        rows.push(Row { text: lines[(i + 1) % 3].clone(), scale: small, rgb: cfg.text, alpha: 0.55, fill: None });
+    }
+    let block_h: f32 = rows.iter().map(|r| LINE_H * r.scale).sum();
+    let block_w = rows.iter().map(|r| line_width(&*d, &r.text) * r.scale).fold(0.0f32, f32::max);
+    let cx = x + w / 2.0;
+    let top = y + ((h - 5.0 - block_h) / 2.0).floor();
+    let (pw, ph) = (block_w + 12.0, block_h + 6.0);
+    let x0 = cx - pw / 2.0;
+    match layout {
+        Layout::Floating if world && cfg.world_backdrop => d.fill([x0, top - 3.0, pw, ph], argb(0x000000, 0.45)),
+        Layout::Floating => {}
+        Layout::Card => {
+            theme::card(d, [x0 - 4.0, top - 4.0, pw + 8.0, ph + 6.0], 1.0);
+            d.fill([x0, top + block_h + 2.0, pw, 1.0], argb(0xFFFFFF, 0.2));
+            d.fill([x0, top + block_h + 2.0, pw * ((n.rem_euclid(3) as f32 + fill) / 3.0), 1.0], argb(if c.style.animated() { pal[0] } else { c.highlight }, 1.0));
+        }
+        Layout::Strip => d.fill([x, top - 3.0, w, ph], argb(0x000000, cfg.bg_opacity.max(0.35))),
+        _ if cfg.bg_opacity > 0.0 => {
+            let bg = argb(0x000000, cfg.bg_opacity);
+            d.fill([x0 + 1.0, top - 3.0, pw - 2.0, ph], bg);
+            d.fill([x0, top - 2.0, 1.0, ph - 2.0], bg);
+            d.fill([x0 + pw - 1.0, top - 2.0, 1.0, ph - 2.0], bg);
+        }
+        _ => {}
+    }
+    // World lyrics glow: a soft halo in the line's colour behind the current line.
+    if world && cfg.glow > 0 {
+        let cur = lines[i].clone();
+        let cy = top + rows.iter().take_while(|r| r.fill.is_none()).map(|r| LINE_H * r.scale).sum::<f32>() + (LINE_H * s - 8.0 * s) / 2.0;
+        let gx = cx - line_width(&*d, &cur) * s / 2.0;
+        let (a, reach) = if cfg.glow >= 2 { (0.32, 2.0) } else { (0.18, 1.0) };
+        let tint = if c.style.animated() { pal[0] } else { c.highlight };
+        for [ox, oy] in [[-reach, 0.0], [reach, 0.0], [0.0, -reach], [0.0, reach]] {
+            draw_line(d, &cur, [gx + ox, cy + oy], s, argb(tint, a), false);
+        }
+    }
+    let p = ease_out(since / SLIDE_MS);
+    let grow = if c.style.animated() { 0.92 + 0.08 * p } else { 1.0 };
+    let mut anim = PREVIEW_ANIM.lock().unwrap_or_else(|e| e.into_inner());
+    draw_rows(d, &c, &pal, &rows, cx, top, 0.35 + 0.65 * p, grow, now as f32 / 1000.0, now, &mut anim);
+    // Sparkles in the world (a few twinkling dots round the line).
+    if world && cfg.sparkles {
+        for k in 0..6 {
+            let t = now as f32 / 1000.0 + k as f32 * 1.7;
+            let a = (t * 2.3).sin().max(0.0);
+            let sx = x + w * (0.12 + 0.76 * ((k as f32 * 0.37 + t * 0.03).fract()));
+            let sy = y + 4.0 + (h - 14.0) * ((k as f32 * 0.61).fract());
+            d.fill([sx, sy, 1.0, 1.0], argb(0xFFFFFF, a * 0.9));
+        }
+    }
+}

@@ -234,7 +234,7 @@ pub fn init(host: &dyn ClientHost, screen: &ScreenView<'_>, widgets: &mut dyn Sc
 pub fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenView<'_>, snap: &Snap, cfg: &settings::Cfg) {
     match page() {
         PARTIES => draw_parties(host, d, screen, snap, cfg),
-        SETTINGS => draw_settings(host, d, screen),
+        SETTINGS => draw_settings(host, d, screen, snap, cfg),
         PICKER => draw_picker(d, screen),
         _ => draw_main(host, d, screen, snap, cfg),
     }
@@ -654,9 +654,22 @@ fn draw_parties(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenV
 
 // ---- Settings ----------------------------------------------------------------------------------------------------
 
+/// The live preview's height (2026-12-06: "UI to show the effect"), when the screen has room for it.
+const PREVIEW_H: f32 = 50.0;
+
+/// Room under the tabs for rows and the preview.
+fn settings_room(screen: &ScreenView<'_>) -> f32 {
+    screen.rect[3] - 4.0 - (TITLE_H + 6.0 + 6.0 + BTN_H + PAD) - 24.0 - 22.0
+}
+
+/// The preview's height on this screen: shown when at least four rows still fit beside it.
+fn preview_h(screen: &ScreenView<'_>) -> f32 {
+    if (settings_room(screen) - PREVIEW_H - 6.0) / SET_ROW >= 4.0 { PREVIEW_H } else { 0.0 }
+}
+
 /// Rows the screen fits under the tabs (3..=10).
 fn settings_rows(screen: &ScreenView<'_>) -> usize {
-    let room = screen.rect[3] - 4.0 - (TITLE_H + 6.0 + 6.0 + BTN_H + PAD) - 24.0 - 22.0;
+    let room = settings_room(screen) - if preview_h(screen) > 0.0 { preview_h(screen) + 6.0 } else { 0.0 };
     ((room / SET_ROW).floor() as usize).clamp(3, 10)
 }
 
@@ -677,10 +690,81 @@ fn shown_defs(screen: &ScreenView<'_>) -> (Vec<&'static Def>, usize, usize) {
 fn settings_win(screen: &ScreenView<'_>) -> Win {
     let per = settings_rows(screen);
     let most = PAGES.iter().map(|p| settings::DEFS.iter().filter(|d| d.page == p.0).count()).max().unwrap_or(1).min(per);
-    window(screen, 24.0 + most as f32 * SET_ROW + 22.0)
+    let preview = preview_h(screen);
+    window(screen, 24.0 + most as f32 * SET_ROW + 22.0 + if preview > 0.0 { preview + 6.0 } else { 0.0 })
 }
 
 const CTRL_W: f32 = 132.0;
+/// A dropdown option's height.
+const OPT_H: f32 = 15.0;
+
+// The setting controls (2026-12-06: "lose the button swap thing ... choose one of"): a sliding switch for on/off, a
+// segmented picker for two or three short options, a dropdown list for longer ones. They are drawn in the panel's own
+// look; the mounted buttons under them are clear and only take the clicks.
+
+/// The open dropdown: the choice setting whose options are listed under its field.
+static DROP: Mutex<Option<&'static str>> = Mutex::new(None);
+/// The last change of a switch or segmented picker (setting, the option before, when), for the slide.
+static MOVED: Mutex<Option<(&'static str, usize, i64)>> = Mutex::new(None);
+const SLIDE_MS: f32 = 160.0;
+
+fn drop_open() -> Option<&'static str> {
+    *DROP.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn set_drop(v: Option<&'static str>) {
+    *DROP.lock().unwrap_or_else(|e| e.into_inner()) = v;
+}
+
+fn moved(key: &'static str, from: usize) {
+    *MOVED.lock().unwrap_or_else(|e| e.into_inner()) = Some((key, from, crate::platform::now_ms()));
+}
+
+/// Where a switch knob or picker highlight is between option `from` and `to` (0..1 of the way), for `key`.
+fn slide(key: &str) -> Option<(usize, f32)> {
+    let (k, from, at) = (*MOVED.lock().unwrap_or_else(|e| e.into_inner()))?;
+    let t = (crate::platform::now_ms() - at) as f32 / SLIDE_MS;
+    (k == key && t < 1.0).then(|| (from, crate::logic::ease_out(t.max(0.0))))
+}
+
+/// A clear button: the control is drawn by the panel, this only takes the click.
+fn hit(r: [f32; 4], f: impl FnMut(&mut ButtonState, &mut dyn ClientHost) + Send + 'static) -> Button {
+    Button::new(r, Text::literal(String::new()), f).sprites(ButtonSprites::new("sunnylyrics:clear"))
+}
+
+fn choice_count(d: &Def) -> usize {
+    match d.kind {
+        Kind::Choice(opts, _) => opts.len(),
+        _ => 0,
+    }
+}
+
+/// Two or three short options show side by side; more (or longer) ones open a list.
+fn segmented(d: &Def) -> bool {
+    match d.kind {
+        Kind::Choice(opts, _) => opts.len() <= 3 && opts.iter().all(|o| tr(o.0, o.1).chars().count() <= 7),
+        _ => false,
+    }
+}
+
+/// The segments of a picker in the control column of a row at `y`.
+fn segments(cx: f32, y: f32, n: usize) -> Vec<[f32; 4]> {
+    let sw = (CTRL_W / n as f32).floor();
+    (0..n).map(|i| [cx + i as f32 * sw, y, if i + 1 == n { CTRL_W - sw * i as f32 } else { sw }, BTN_H]).collect()
+}
+
+/// A dropdown's option rows for its field: below it, or above when the window has no room below.
+fn drop_rects(win: Win, field: [f32; 4], n: usize) -> Vec<[f32; 4]> {
+    let h = n as f32 * OPT_H + 4.0;
+    let below = field[1] + BTN_H + 1.0;
+    let y0 = if below + h <= win.foot() - 6.0 { below } else { field[1] - 1.0 - h };
+    (0..n).map(|i| [field[0] + 2.0, y0 + 2.0 + i as f32 * OPT_H, field[2] - 4.0, OPT_H]).collect()
+}
+
+/// The control column's rect for row `i`.
+fn row_field(win: Win, i: usize) -> [f32; 4] {
+    [win.cx() + win.cw() - CTRL_W, win.top() + 26.0 + i as f32 * SET_ROW, CTRL_W, BTN_H]
+}
 
 fn init_settings(host: &dyn ClientHost, screen: &ScreenView<'_>, widgets: &mut dyn ScreenWidgets) {
     let win = settings_win(screen);
@@ -691,84 +775,275 @@ fn init_settings(host: &dyn ClientHost, screen: &ScreenView<'_>, widgets: &mut d
         let b = Button::new(r, Text::literal(tr(k, en)), move |_s: &mut ButtonState, h: &mut dyn ClientHost| {
             TAB.store(i as u8, Ordering::Relaxed);
             SLICE.store(0, Ordering::Relaxed);
+            set_drop(None);
             remount(h);
         });
         widgets.add_button(b.active(i != current));
     }
     let (defs, slice, slices) = shown_defs(screen);
-    let cx = x + w - CTRL_W;
-    for (i, d) in defs.into_iter().enumerate() {
-        let y = t + 26.0 + i as f32 * SET_ROW;
-        match d.kind {
-            Kind::Range(..) => {
-                let small = 20.0;
-                let items: [(&str, f64, f32); 4] = [("«", -10.0, cx), ("‹", -1.0, cx + small + 2.0), ("›", 1.0, cx + CTRL_W - 2.0 * small - 2.0), ("»", 10.0, cx + CTRL_W - small)];
-                for (label, steps, bx) in items {
-                    widgets.add_button(Button::new([bx, y, small, BTN_H], Text::literal(label), move |_s: &mut ButtonState, h: &mut dyn ClientHost| settings::step(h, d, steps)));
-                }
-            }
-            Kind::Colour(_) => {
-                widgets.add_button(Button::new([cx + 26.0, y, CTRL_W - 26.0, BTN_H], Text::literal(tr("sunnylyrics.settings.choose_colour", "Choose…")), move |_s: &mut ButtonState, h: &mut dyn ClientHost| {
-                    open_picker(h, d)
-                }));
-            }
-            _ => {
-                widgets.add_button(Button::new([cx, y, CTRL_W, BTN_H], Text::literal(settings::value_text(host, d)), move |s: &mut ButtonState, h: &mut dyn ClientHost| {
-                    settings::cycle(h, d);
-                    s.message = Text::literal(settings::value_text(&*h, d));
+    let open = drop_open().and_then(|key| defs.iter().position(|d| d.key == key).map(|i| (i, defs[i])));
+    if open.is_none() {
+        set_drop(None);
+    }
+    match open {
+        // An open list takes the clicks: its options, then (after the footer) anywhere else closes it.
+        Some((i, d)) => {
+            for (k, r) in drop_rects(win, row_field(win, i), choice_count(d)).into_iter().enumerate() {
+                widgets.add_button(hit(r, move |_s: &mut ButtonState, h: &mut dyn ClientHost| {
+                    settings::set_choice(h, d.key, k as u32);
+                    settings::refresh(&*h);
+                    set_drop(None);
+                    remount(h);
                 }));
             }
         }
+        None => {
+            for (i, d) in defs.into_iter().enumerate() {
+                let field = row_field(win, i);
+                let [cx, y, ..] = field;
+                match d.kind {
+                    Kind::Range(..) => {
+                        let small = 20.0;
+                        let items: [(f64, f32); 4] = [(-10.0, cx), (-1.0, cx + small + 2.0), (1.0, cx + CTRL_W - 2.0 * small - 2.0), (10.0, cx + CTRL_W - small)];
+                        for (steps, bx) in items {
+                            widgets.add_button(hit([bx, y, small, BTN_H], move |_s: &mut ButtonState, h: &mut dyn ClientHost| {
+                                settings::step(h, d, steps);
+                                settings::refresh(&*h);
+                            }));
+                        }
+                    }
+                    Kind::Colour(_) => {
+                        widgets.add_button(hit(field, move |_s: &mut ButtonState, h: &mut dyn ClientHost| open_picker(h, d)));
+                    }
+                    Kind::Toggle(_) => {
+                        widgets.add_button(hit(field, move |_s: &mut ButtonState, h: &mut dyn ClientHost| {
+                            moved(d.key, usize::from(settings::b(&*h, d.key)));
+                            settings::cycle(h, d);
+                            settings::refresh(&*h);
+                        }));
+                    }
+                    Kind::Choice(..) if segmented(d) => {
+                        for (k, r) in segments(cx, y, choice_count(d)).into_iter().enumerate() {
+                            widgets.add_button(hit(r, move |_s: &mut ButtonState, h: &mut dyn ClientHost| {
+                                let was = settings::c(&*h, d.key) as usize;
+                                if was != k {
+                                    moved(d.key, was);
+                                    settings::set_choice(h, d.key, k as u32);
+                                    settings::refresh(&*h);
+                                }
+                            }));
+                        }
+                    }
+                    Kind::Choice(..) => {
+                        widgets.add_button(hit(field, move |_s: &mut ButtonState, h: &mut dyn ClientHost| {
+                            set_drop(Some(d.key));
+                            remount(h);
+                        }));
+                    }
+                }
+            }
+        }
     }
+    let _ = host;
     let f = split(x, win.foot(), w, 4);
-    widgets.add_button(button(f[0], tr("sunnylyrics.panel.lyrics_button", "Lyrics panel"), |h| show_page(h, MAIN)));
+    widgets.add_button(button(f[0], tr("sunnylyrics.panel.lyrics_button", "Lyrics panel"), |h| {
+        set_drop(None);
+        show_page(h, MAIN)
+    }));
     widgets.add_button(button(f[1], tr("sunnylyrics.settings.reset_tab", "Reset tab"), |h| {
         for d in tab_defs() {
             settings::reset(h, d);
         }
+        settings::refresh(&*h);
+        set_drop(None);
         remount(h);
     }));
     if slices > 1 {
         let next = (slice + 1) % slices;
         widgets.add_button(Button::new(f[2], Text::literal(tr("sunnylyrics.settings.more", "More (%s)").replace("%s", &format!("{}/{}", next + 1, slices))), move |_s: &mut ButtonState, h: &mut dyn ClientHost| {
             SLICE.store(next as u8, Ordering::Relaxed);
+            set_drop(None);
             remount(h);
         }));
     }
-    widgets.add_button(button(f[3], tr("gui.done", "Done"), |h| h.mod_screen_close(MOD_ID)));
+    widgets.add_button(button(f[3], tr("gui.done", "Done"), |h| {
+        set_drop(None);
+        h.mod_screen_close(MOD_ID)
+    }));
+    if open.is_some() {
+        widgets.add_button(hit(screen.rect, |_s: &mut ButtonState, h: &mut dyn ClientHost| {
+            set_drop(None);
+            remount(h);
+        }));
+    }
 }
 
-fn draw_settings(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenView<'_>) {
+/// A control's base: dark glass with a hairline, lit when pointed at.
+fn control_base(d: &mut dyn DrawContext, r: [f32; 4], hot: bool) {
+    let [x, y, w, h] = r;
+    d.fill([x + 1.0, y, w - 2.0, h], theme::argb(0x1F1A1C, 0.75));
+    d.fill([x, y + 1.0, 1.0, h - 2.0], theme::argb(0x1F1A1C, 0.75));
+    d.fill([x + w - 1.0, y + 1.0, 1.0, h - 2.0], theme::argb(0x1F1A1C, 0.75));
+    let edge = if hot { theme::argb(theme::ACCENT_HI, 0.7) } else { theme::argb(theme::STROKE, 0.22) };
+    d.fill([x + 1.0, y, w - 2.0, 1.0], edge);
+    d.fill([x + 1.0, y + h - 1.0, w - 2.0, 1.0], edge);
+    d.fill([x, y + 1.0, 1.0, h - 2.0], edge);
+    d.fill([x + w - 1.0, y + 1.0, 1.0, h - 2.0], edge);
+}
+
+/// A pill (1 px cut corners) of `rgb` at `alpha`.
+fn pill(d: &mut dyn DrawContext, [x, y, w, h]: [f32; 4], argb: u32) {
+    d.fill([x + 1.0, y, w - 2.0, h], argb);
+    d.fill([x, y + 1.0, 1.0, h - 2.0], argb);
+    d.fill([x + w - 1.0, y + 1.0, 1.0, h - 2.0], argb);
+}
+
+/// The accent fill of a selected option: the title bar's gradient.
+fn accent_fill(d: &mut dyn DrawContext, [x, y, w, h]: [f32; 4]) {
+    d.fill_gradient([x + 1.0, y, w - 2.0, h], theme::argb(0xC8693F, 1.0), theme::argb(theme::ACCENT, 1.0));
+    d.fill([x, y + 1.0, 1.0, h - 2.0], theme::argb(0xBE5F37, 1.0));
+    d.fill([x + w - 1.0, y + 1.0, 1.0, h - 2.0], theme::argb(0xBE5F37, 1.0));
+    d.fill([x + 1.0, y, w - 2.0, 1.0], theme::argb(theme::ACCENT_HI, 0.55));
+}
+
+fn centred(d: &mut dyn DrawContext, text: &str, r: [f32; 4], colour: u32) {
+    let t = fit(&*d, text, r[2] - 4.0);
+    let tw = d.text_width(&t);
+    d.text(&t, [(r[0] + (r[2] - tw) / 2.0).floor(), r[1] + ((r[3] - 8.0) / 2.0).floor()], colour, true);
+}
+
+fn draw_settings(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenView<'_>, snap: &Snap, cfg: &settings::Cfg) {
     let win = settings_win(screen);
     frame(d, win, &tr("sunnylyrics.panel.page_settings", "Settings"));
-    let (x, w, t) = (win.cx(), win.cw(), win.top());
+    let (x, w) = (win.cx(), win.cw());
     let (defs, _, _) = shown_defs(screen);
-    let cx = x + w - CTRL_W;
+    let open = drop_open();
+    let m = screen.mouse;
     let mut hover: Option<&Def> = None;
     for (i, def) in defs.iter().enumerate() {
-        let y = t + 26.0 + i as f32 * SET_ROW;
+        let field = row_field(win, i);
+        let [cx, y, ..] = field;
         if i % 2 == 1 {
             d.fill([x - 4.0, y - 1.0, w + 8.0, SET_ROW], theme::argb(theme::TEXT, 0.06));
         }
-        let [mx, my] = screen.mouse;
-        if mx >= x && mx < x + w && my >= y - 1.0 && my < y + SET_ROW - 1.0 {
+        let [mx, my] = m;
+        if open.is_none() && mx >= x && mx < x + w && my >= y - 1.0 && my < y + SET_ROW - 1.0 {
             hover = Some(def);
         }
         let label = tr(def.label.0, def.label.1);
         d.text(&fit(&*d, &label, w - CTRL_W - 6.0), [x, y + 6.0], WHITE, true);
+        let hot = open.is_none() && inside(field, m);
         match def.kind {
             Kind::Range(..) => {
+                let small = 20.0;
+                for (label, bx) in [("«", cx), ("‹", cx + small + 2.0), ("›", cx + CTRL_W - 2.0 * small - 2.0), ("»", cx + CTRL_W - small)] {
+                    let r = [bx, y, small, BTN_H];
+                    let on = open.is_none() && inside(r, m);
+                    control_base(d, r, on);
+                    centred(d, label, r, if on { SUNNY } else { WHITE });
+                }
                 let v = settings::value_text(host, def);
-                let vw = d.text_width(&v);
-                d.fill([cx + 44.0, y, CTRL_W - 88.0, BTN_H], 0x60000000);
-                d.text(&v, [cx + CTRL_W / 2.0 - vw / 2.0, y + 6.0], SUNNY, true);
+                centred(d, &v, [cx + 44.0, y, CTRL_W - 88.0, BTN_H], SUNNY);
             }
             Kind::Colour(_) => {
+                control_base(d, field, hot);
                 let c = settings::col(host, def.key);
-                d.fill([cx, y, 20.0, BTN_H], 0xFF00_0000);
-                d.fill([cx + 1.0, y + 1.0, 18.0, BTN_H - 2.0], 0xFF00_0000 | c);
+                pill(d, [cx + 3.0, y + 3.0, 22.0, BTN_H - 6.0], 0xFF00_0000 | c);
+                centred(d, &tr("sunnylyrics.settings.choose_colour", "Choose…"), [cx + 26.0, y, CTRL_W - 26.0, BTN_H], if hot { SUNNY } else { WHITE });
             }
-            _ => {}
+            Kind::Toggle(_) => {
+                let on = settings::b(host, def.key);
+                // The knob slides to the new side; the track warms up to the accent.
+                let k = match slide(def.key) {
+                    Some((from, p)) => {
+                        let a = from as f32;
+                        a + (f32::from(u8::from(on)) - a) * p
+                    }
+                    None => f32::from(u8::from(on)),
+                };
+                let track = [cx + CTRL_W - 34.0, y + 4.0, 30.0, 12.0];
+                let base = crate::logic::style::lerp(0x2A2224, theme::ACCENT, k);
+                pill(d, [track[0] - 1.0, track[1] - 1.0, track[2] + 2.0, track[3] + 2.0], theme::argb(if hot { theme::ACCENT_HI } else { theme::STROKE }, if hot { 0.8 } else { 0.3 }));
+                pill(d, track, 0xFF00_0000 | base);
+                let kx = track[0] + 1.0 + k * (track[2] - 12.0);
+                pill(d, [kx, track[1] + 1.0, 10.0, 10.0], 0xFF00_0000 | crate::logic::style::lerp(theme::MUTED, theme::TEXT, k));
+                d.fill([kx + 2.0, track[1] + 2.0, 6.0, 1.0], theme::argb(0xFFFFFF, 0.6));
+                let v = settings::value_text(host, def);
+                let vw = d.text_width(&v);
+                d.text(&v, [track[0] - 6.0 - vw, y + 6.0], if on { SUNNY } else { GREY }, true);
+            }
+            Kind::Choice(opts, _) if segmented(def) => {
+                control_base(d, field, false);
+                let now = (settings::c(host, def.key) as usize).min(opts.len() - 1);
+                let segs = segments(cx, y, opts.len());
+                // The highlight glides from the old option to the new one.
+                let mut r = segs[now];
+                if let Some((from, p)) = slide(def.key) {
+                    let a = segs[from.min(opts.len() - 1)];
+                    r = [a[0] + (r[0] - a[0]) * p, r[1], a[2] + (r[2] - a[2]) * p, r[3]];
+                }
+                accent_fill(d, [r[0] + 1.0, r[1] + 1.0, r[2] - 2.0, r[3] - 2.0]);
+                for (k, s) in segs.iter().enumerate() {
+                    let on = open.is_none() && inside(*s, m);
+                    if on && k != now {
+                        pill(d, [s[0] + 1.0, s[1] + 1.0, s[2] - 2.0, s[3] - 2.0], theme::argb(theme::TEXT, 0.1));
+                    }
+                    if k > 0 && k != now && k != now + 1 {
+                        d.fill([s[0], s[1] + 4.0, 1.0, s[3] - 8.0], theme::argb(theme::STROKE, 0.25));
+                    }
+                    let colour = if k == now { WHITE } else if on { SUNNY } else { GREY };
+                    centred(d, &tr(opts[k].0, opts[k].1), *s, colour);
+                }
+            }
+            Kind::Choice(..) => {
+                let is_open = open == Some(def.key);
+                control_base(d, field, hot || is_open);
+                let v = settings::value_text(host, def);
+                d.text(&fit(&*d, &v, CTRL_W - 20.0), [cx + 6.0, y + 6.0], WHITE, true);
+                // The arrow, drawn (the font's small triangles read as a dash): down, or up while the list is open.
+                for r in 0..3 {
+                    let row = if is_open { 2 - r } else { r };
+                    d.fill([cx + CTRL_W - 12.0 + r as f32, y + 8.0 + row as f32, 5.0 - 2.0 * r as f32, 1.0], SUNNY);
+                }
+            }
+        }
+    }
+    // The preview: the lyrics as these settings show them (the World tab shows world lyrics).
+    let ph = preview_h(screen);
+    if ph > 0.0 {
+        let r = [x, win.foot() - 24.0 - 4.0 - ph, w, ph];
+        d.fill([r[0] - 1.0, r[1] - 1.0, r[2] + 2.0, r[3] + 2.0], theme::argb(theme::STROKE, 0.3));
+        let world = PAGES.get(TAB.load(Ordering::Relaxed) as usize).is_some_and(|p| p.0 == settings::Page::World);
+        super::hud::draw_preview(d, cfg, snap, r, world);
+        let tag = tr("sunnylyrics.settings.preview", "Preview");
+        let tw = d.text_width(&tag) * 0.75;
+        d.fill([r[0], r[1], tw + 6.0, 9.0], theme::argb(0x1F1A1C, 0.6));
+        d.text_scaled(&tag, [r[0] + 3.0, r[1] + 1.5], 0.75, SUNNY, false);
+    }
+    // An open list, over the rows below it.
+    if let Some((i, def)) = open.and_then(|key| defs.iter().position(|d| d.key == key).map(|i| (i, defs[i])))
+        && let Kind::Choice(opts, _) = def.kind
+    {
+        let rects = drop_rects(win, row_field(win, i), opts.len());
+        let (first, last) = (rects[0], rects[rects.len() - 1]);
+        let panel = [first[0] - 2.0, first[1] - 2.0, first[2] + 4.0, last[1] + OPT_H - first[1] + 4.0];
+        d.fill([panel[0] + 2.0, panel[1] + 2.0, panel[2], panel[3]], theme::argb(0x000000, 0.35));
+        d.fill(panel, theme::argb(0x1F1A1C, 0.97));
+        control_base(d, panel, true);
+        let now = settings::c(host, def.key) as usize;
+        for (k, r) in rects.iter().enumerate() {
+            let on = inside(*r, m);
+            if k == now {
+                d.fill([r[0], r[1], 2.0, r[3]], SUNNY);
+                d.fill([r[0] + 2.0, r[1], r[2] - 2.0, r[3]], theme::argb(theme::ACCENT, 0.35));
+            } else if on {
+                d.fill(*r, theme::argb(theme::TEXT, 0.1));
+            }
+            let colour = if k == now || on { SUNNY } else { WHITE };
+            d.text(&fit(&*d, &tr(opts[k].0, opts[k].1), r[2] - 18.0), [r[0] + 6.0, r[1] + 4.0], colour, true);
+            if k == now {
+                d.text("✓", [r[0] + r[2] - 10.0, r[1] + 4.0], SUNNY, false);
+            }
         }
     }
     // The hint line: the hovered setting's tooltip, or how to use the page.
