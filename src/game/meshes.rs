@@ -52,12 +52,21 @@ impl Glyph {
                 let mut o = o.with_glowing().with_at([0.0, 0.0]);
                 o.see_through = self == Glyph::WorldSeeThrough;
                 o.background = 0;
-                o.outline = Some(WORLD_OUTLINE);
+                // A smooth font gets the mod's fine ring instead (`world::ring`): the engine's ring is whole font
+                // pixels, a staircase round large smooth letters.
+                o.outline = if super::font::styled() { None } else { Some(WORLD_OUTLINE) };
                 o
             }
         }
     }
 }
+
+/// The fine ring round smooth-font world lyrics: offsets in font pixels (eight ways round) and each copy's colour.
+pub const RING: [(f64, f64); 8] = {
+    const D: f64 = 0.55 * std::f64::consts::FRAC_1_SQRT_2;
+    [(0.55, 0.0), (-0.55, 0.0), (0.0, 0.55), (0.0, -0.55), (D, D), (D, -D), (-D, D), (-D, -D)]
+};
+pub const RING_ARGB: u32 = 0x4800_0000;
 
 /// World lyrics carry a soft dark ring (the glowing-sign outline), so a bright sky, snow or sand never washes out
 /// the light glyphs (PC shots 2026-12-05: yellow on a noon sky). Same mesh, no extra draw.

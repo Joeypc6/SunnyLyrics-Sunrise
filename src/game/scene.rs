@@ -207,6 +207,9 @@ fn posed_row(d: &mut dyn WorldDrawContext, at: [f64; 3], right: [f64; 3], back: 
     // That is a name tag's basis without the pitch, so the front (+z) always faces the camera: `right` comes from the
     // live camera yaw every frame, so the back-face culling in #6347 never hides a row. Errors (`NonFinite` for an
     // overflowing pose) only skip the row.
+    if smooth_row(at, right, back, px, row, show, colour, a, glow_level) {
+        return;
+    }
     let (rx, rz) = (right[0] as f32, right[2] as f32);
     let (bx, bz) = (rz * -1.0, rx);
     let pose = [rx * s, 0.0, bx * s, 0.0, 0.0, -s, 0.0, 0.0, rz * s, 0.0, bz * s, 0.0];
@@ -267,6 +270,46 @@ fn posed_row(d: &mut dyn WorldDrawContext, at: [f64; 3], right: [f64; 3], back: 
             .with_at([left + px, 0.0]);
         draw(d, key("m", i), at, text, o, a);
     }
+}
+
+/// `posed_row` in the mod's smooth text (`sdf`), when the row's glyphs are made: the same glow, see-through copy and
+/// ringed letters, smooth at any distance. False: the caller draws it the game's way.
+#[allow(clippy::too_many_arguments)]
+fn smooth_row(at: [f64; 3], right: [f64; 3], back: [f64; 3], px: f64, row: &str, show: usize, colour: u32, a: f32, glow_level: u32) -> bool {
+    if !super::sdf::ready(row) {
+        return false;
+    }
+    let show = style::clusters(row).iter().map(|c| c.1).find(|&e| e >= show).unwrap_or(show);
+    let shown: String = row.chars().take(show).collect();
+    let full = super::sdf::width(row);
+    let left = -full / 2.0 + if style::rtl(row) { full - super::sdf::width(&shown) } else { 0.0 };
+    let argb = |rgb: u32, alpha: f32| ((alpha.clamp(0.0, 1.0) * 255.0).round() as u32) << 24 | (rgb & 0xFF_FFFF);
+    let place = |origin: [f64; 3], through: bool, ring: bool| super::sdf::Place {
+        origin,
+        right: [right[0] * px, right[1] * px, right[2] * px],
+        down: [0.0, -px, 0.0],
+        through,
+        ring,
+    };
+    let (spread, glow_a) = match glow_level {
+        0 => (0.0, 0.0),
+        1 => (0.6, 0.28),
+        _ => (1.2, 0.42),
+    };
+    if glow_a > 0.0 {
+        let glow = argb(style::lighten(colour, 0.35), glow_a * a);
+        let behind = [at[0] + back[0] * 3.0, at[1] + back[1] * 3.0, at[2] + back[2] * 3.0];
+        let offs: &[[f32; 2]] = if spread > 1.0 { &[[1.2, 1.2], [-1.2, -1.2], [-1.2, 1.2]] } else { &[[0.6, 0.6]] };
+        for off in offs {
+            let o = [behind[0] + right[0] * px * off[0] as f64, behind[1] - px * off[1] as f64, behind[2] + right[2] * px * off[0] as f64];
+            super::sdf::text(&place(o, false, false), left, &shown, glow, None);
+        }
+    }
+    // The faint copy through blocks, then the ringed letters.
+    super::sdf::text(&place(at, true, false), left, &shown, argb(colour, 0.3 * a), None);
+    super::sdf::text(&place(at, false, true), left, &shown, argb(colour, a), None);
+    crate::perf_count(1);
+    true
 }
 
 /// A row's width, its pieces (the sharp text) and the revealed part as one string with its x (the soft copies).

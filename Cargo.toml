@@ -10,6 +10,8 @@ sunrise-mod-api = { path = ".sunrise/sdk/api/crates/sunrise-mod-api" }
 serde_json = "1"
 sha2 = "0.10"
 getrandom = "0.2"
+# The smooth world lyrics: glyph outlines from the mod's fonts (sdf.rs).
+ab_glyph = "0.2"
 
 # Windows: the system media session (SMTC) and HTTP through WinRT, so no TLS stack of our own.
 [target.'cfg(windows)'.dependencies]

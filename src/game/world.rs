@@ -168,6 +168,13 @@ impl Facing {
         [p[0] + self.right[0] * x + self.up[0] * y, p[1] + self.right[1] * x + self.up[1] * y, p[2] + self.right[2] * x + self.up[2] * y]
     }
 
+    /// `p` moved `z` blocks out of the face (towards the viewer; negative goes behind).
+    fn out(&self, p: [f64; 3], z: f64) -> [f64; 3] {
+        let (r, u) = (self.right, self.up);
+        let n = [r[1] * u[2] - r[2] * u[1], r[2] * u[0] - r[0] * u[2], r[0] * u[1] - r[1] * u[0]];
+        [p[0] + n[0] * z, p[1] + n[1] * z, p[2] + n[2] * z]
+    }
+
     /// The text pose for a mesh `s` blocks a font pixel: x along the right, y down the up, z out of the face.
     fn pose(&self, s: f32) -> [f32; 12] {
         let (r, u) = (self.right, self.up);
@@ -358,17 +365,30 @@ fn mesh_tag(d: &mut dyn WorldDrawContext, at: [f64; 3], f: &Facing, scale: f64, 
         let k = glyph_key(c, see_through);
         return glyph_tag(d, super::meshes::glyphs(&[k])[0], k, at, f, scale, argb);
     }
-    let key = format!("n{}{}{}|{text}", centre as u8, see_through as u8, backdrop as u8);
+    // Smooth (the mod's own text from distance fields) when its glyphs are made.
+    let origin = f.at(at, 0.0, 0.5 * scale);
+    if super::sdf::active() {
+        let place = smooth_place(origin, f, scale, see_through, !backdrop);
+        let left = if centre { -super::sdf::width(text) / 2.0 } else { 0.0 };
+        if super::sdf::text(&place, left, text, argb, backdrop.then_some(0x3F00_0000)) {
+            return true;
+        }
+    }
+    let ring = !backdrop && super::font::styled();
+    let key = format!("n{}{}{}{}|{text}", centre as u8, see_through as u8, backdrop as u8, ring as u8);
     let width = |d: &dyn WorldDrawContext| if centre { d.text_width(&super::font::world_text(text)) } else { 0.0 };
     let options = || {
         let mut o = crate::sunrise::WorldTextOptions::default().with_glowing().with_at([-width(&*d) / 2.0, 0.0]);
         o.see_through = see_through;
         o.background = if backdrop { 0x3F00_0000 } else { 0 };
-        o.outline = if backdrop { None } else { Some(super::meshes::WORLD_OUTLINE) };
+        o.outline = if backdrop || ring { None } else { Some(super::meshes::WORLD_OUTLINE) };
         o
     };
     let Some(mesh) = super::meshes::get(&key, || super::font::world_text(text), options) else { return false };
     crate::perf_count(1);
+    if ring {
+        ring_draw(d, mesh, f.at(at, 0.0, 0.5 * scale), f, scale, argb);
+    }
     if d.draw_text_mesh(mesh, f.at(at, 0.0, 0.5 * scale), f.pose(0.025 * scale as f32), argb).is_ok() {
         return true;
     }
@@ -381,11 +401,42 @@ fn glyph_key(c: char, see_through: bool) -> (char, super::meshes::Glyph) {
     (c, if see_through { Glyph::WorldSeeThrough } else { Glyph::World })
 }
 
+/// Where smooth text goes: its top left at `origin`, a font pixel `0.025 × scale` blocks along the facing's right and
+/// down its up.
+fn smooth_place(origin: [f64; 3], f: &Facing, scale: f64, through: bool, ring: bool) -> super::sdf::Place {
+    let px = 0.025 * scale;
+    let (r, u) = (f.right, f.up);
+    super::sdf::Place { origin, right: [r[0] * px, r[1] * px, r[2] * px], down: [-u[0] * px, -u[1] * px, -u[2] * px], through, ring }
+}
+
+/// A smooth font's dark ring: the line's own mesh drawn dark eight ways round, a little over half a font pixel out and
+/// just behind the face, so its edge is as smooth as the letters (the engine's outline steps whole font pixels: a
+/// staircase round big smooth letters, the user's 2026-12-06 11.18 shots). Fades with the text.
+fn ring_draw(d: &mut dyn WorldDrawContext, mesh: crate::sunrise::TextMeshRef, at: [f64; 3], f: &Facing, scale: f64, argb: u32) {
+    let px = 0.025 * scale;
+    let a = ((argb >> 24) * (super::meshes::RING_ARGB >> 24)) / 255;
+    let dark = a << 24;
+    let back = f.out(at, -0.004 * scale);
+    for (dx, dy) in super::meshes::RING {
+        let _ = d.draw_text_mesh(mesh, f.at(back, dx * px, -dy * px), f.pose(px as f32), dark);
+    }
+}
+
 /// One glyph from its cached mesh (looked up for the whole row at once), its left end at `at`. False when the mesh is
 /// not made yet.
 fn glyph_tag(d: &mut dyn WorldDrawContext, mesh: Option<crate::sunrise::TextMeshRef>, k: (char, super::meshes::Glyph), at: [f64; 3], f: &Facing, scale: f64, argb: u32) -> bool {
+    if super::sdf::active() {
+        let place = smooth_place(f.at(at, 0.0, 0.5 * scale), f, scale, k.1 == super::meshes::Glyph::WorldSeeThrough, true);
+        let mut b = [0u8; 4];
+        if super::sdf::text(&place, 0.0, k.0.encode_utf8(&mut b), argb, None) {
+            return true;
+        }
+    }
     let Some(mesh) = mesh else { return false };
     crate::perf_count(1);
+    if super::font::styled() {
+        ring_draw(d, mesh, f.at(at, 0.0, 0.5 * scale), f, scale, argb);
+    }
     if d.draw_text_mesh(mesh, f.at(at, 0.0, 0.5 * scale), f.pose(0.025 * scale as f32), argb).is_ok() {
         return true;
     }
@@ -498,7 +549,14 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
             let seed = (track.lines[i].time_ms as u64).wrapping_mul(31) ^ snap.epoch;
             // Measured with the font the line is drawn in (the estimate from the HUD's glyphs runs short for other
             // scripts and styled fonts: rows ran off the sides, PC shot fixes-ui8).
-            let measure = |s: &str| d.text_width(&super::font::world_text(s)).max(text_px(s) * 0.5);
+            let smooth = super::sdf::active();
+            if smooth {
+                // The song's characters, made in the background before their lines come.
+                let all: String = track.lines.iter().map(|l| l.text.as_str()).collect();
+                super::sdf::want(&track.lines[i].text);
+                super::sdf::want(&all);
+            }
+            let measure = |s: &str| if smooth { super::sdf::width(s) } else { d.text_width(&super::font::world_text(s)).max(text_px(s) * 0.5) };
             let rows = wrap(&track.lines[i].text, measure);
             // The widest row's half width in blocks at the set distance (a name tag's font pixel is 0.025 blocks).
             let widest = rows.iter().map(|r| measure(r)).fold(0.0f32, f32::max) as f64;
@@ -670,17 +728,27 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
             new_word = (Some(key), now);
         }
         let age = (now - new_word.1) as f32;
-        let Some(widths) = super::hud::known_widths(row) else {
+        let measured = if super::sdf::active() { Some(row_chars.iter().map(|&c| super::sdf::advance(c)).collect()) } else { super::hud::known_widths(row) };
+        let Some(mut widths) = measured else {
             // Widths not measured yet (the first frames): the whole row in its middle colour.
             let _ = mesh_tag(d, f.at(pos, 0.0, y), &f, sc, row, true, st, false, argb(colour_of(total / 2), alpha));
             char_base += total + 1;
             continue;
         };
-        // One piece per word, laid out along the line's right, so the sung word can bob on its own.
-        let row_w: f32 = widths.iter().sum();
         // Right to left: the first word sits at the right end.
         let side = if crate::logic::style::rtl(row) { -1.0 } else { 1.0 };
         let whole = crate::logic::style::whole_row(row);
+        // Smooth text draws a shaped word whole (joined letters are narrower than the letters alone): each word's
+        // letters share its drawn width, so the words sit as close as in the line (PC shot fixes-sdf4, Arabic spread).
+        if super::sdf::active() && (whole || side < 0.0) {
+            for &(s0, s1) in &spans {
+                let word: String = row_chars[s0..s1].iter().collect();
+                let ww = super::sdf::width(&word) / (s1 - s0).max(1) as f32;
+                widths[s0..s1].iter_mut().for_each(|w| *w = ww);
+            }
+        }
+        // One piece per word, laid out along the line's right, so the sung word can bob on its own.
+        let row_w: f32 = widths.iter().sum();
         let tilt = 0.03 * (secs * tau / 7.0).sin();
         // Every glyph mesh of the row under one cache lock.
         let row_meshes = if whole || side < 0.0 { Vec::new() } else { super::meshes::glyphs(&row_chars.iter().map(|&c| glyph_key(c, st)).collect::<Vec<_>>()) };

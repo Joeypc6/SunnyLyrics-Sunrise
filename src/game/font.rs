@@ -38,7 +38,7 @@ pub fn set(font: usize, bold: bool) {
     super::meshes::forget_all();
 }
 
-fn now() -> (usize, bool) {
+pub fn now() -> (usize, bool) {
     *NOW.lock().unwrap_or_else(|e| e.into_inner())
 }
 

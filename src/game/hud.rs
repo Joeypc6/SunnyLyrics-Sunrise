@@ -77,6 +77,10 @@ fn laid(d: &dyn DrawContext, text: &str) -> std::sync::Arc<Laid> {
 pub fn draw_line(d: &mut dyn DrawContext, text: &str, at: [f32; 2], scale: f32, argb: u32, shadow: bool) {
     let l = laid(&*d, text);
     let ops = [crate::sunrise::PoseOp::Translate(at[0], at[1]), crate::sunrise::PoseOp::Scale(scale, scale)];
+    // A smooth font's shadow is drawn by the mod a fraction of a font pixel down and right (the engine's steps a whole
+    // font pixel: a hard, doubled copy at a large GUI scale, the user's 2026-12-06 shots).
+    let soft = shadow && super::font::styled();
+    let shadow = shadow && !soft;
     // A line drawn as one string (in the kerning font, or plain) is drawn from its retained mesh, made once.
     if l.2.is_some() || l.1.is_none() {
         let key = format!("g{}{}", u8::from(shadow), text);
@@ -86,7 +90,17 @@ pub fn draw_line(d: &mut dyn DrawContext, text: &str, at: [f32; 2], scale: f32, 
             if shadow { o.with_shadow() } else { o }
         });
         if let Some(mesh) = mesh {
-            let drawn = d.draw_gui(&mut |c: &mut dyn GuiCanvas| c.scope(&ops, None, &mut |c: &mut dyn GuiCanvas| c.draw_text_mesh(mesh, argb)));
+            let drawn = d.draw_gui(&mut |c: &mut dyn GuiCanvas| {
+                c.scope(&ops, None, &mut |c: &mut dyn GuiCanvas| {
+                    if soft {
+                        for (o, k) in SOFT_SHADOW {
+                            let dark = (((argb >> 24) as f32 * k) as u32) << 24;
+                            c.scope(&[crate::sunrise::PoseOp::Translate(o, o)], None, &mut |c: &mut dyn GuiCanvas| c.draw_text_mesh(mesh, dark))?;
+                        }
+                    }
+                    c.draw_text_mesh(mesh, argb)
+                })
+            });
             if drawn.is_ok() {
                 crate::perf_count(1);
                 return;
@@ -112,6 +126,9 @@ pub fn draw_line(d: &mut dyn DrawContext, text: &str, at: [f32; 2], scale: f32, 
         d.text_scaled(s, [at[0] + x * scale, at[1]], scale, argb, shadow);
     }
 }
+
+/// A smooth font's HUD shadow: copies this many font pixels down and right, at this share of the text's opacity.
+const SOFT_SHADOW: [(f32, f32); 2] = [(0.45, 0.42), (0.25, 0.30)];
 
 static WRAPPED: crate::logic::arabic::Memo<(String, u32, u32), Vec<String>> = crate::logic::arabic::Memo::new(256);
 
@@ -527,10 +544,22 @@ fn draw_glyphs(
 /// all, if the group is refused) as plain scaled text.
 fn draw_batch(d: &mut dyn DrawContext, items: &[(char, [f32; 2], f32, u32, bool)]) {
     use super::meshes::Glyph;
-    let keys: Vec<(char, Glyph)> = items.iter().map(|(g, _, _, _, shadow)| (*g, if *shadow { Glyph::GuiShadow } else { Glyph::Gui })).collect();
+    // A smooth font: the soft shadow as in `draw_line`, not the engine's whole-pixel one.
+    let soft = super::font::styled();
+    let keys: Vec<(char, Glyph)> = items.iter().map(|(g, _, _, _, shadow)| (*g, if *shadow && !soft { Glyph::GuiShadow } else { Glyph::Gui })).collect();
     let meshes = super::meshes::glyphs(&keys);
     let mut failed = vec![false; items.len()];
     let drawn = d.draw_gui(&mut |c: &mut dyn GuiCanvas| {
+        if soft {
+            for (k, (_, at, scale, colour, shadow)) in items.iter().enumerate() {
+                let Some(mesh) = meshes[k].filter(|_| *shadow) else { continue };
+                for (o, share) in SOFT_SHADOW {
+                    let ops = [crate::sunrise::PoseOp::Translate(at[0], at[1]), crate::sunrise::PoseOp::Scale(*scale, *scale), crate::sunrise::PoseOp::Translate(o, o)];
+                    let dark = (((*colour >> 24) as f32 * share) as u32) << 24;
+                    let _ = c.scope(&ops, None, &mut |c: &mut dyn GuiCanvas| c.draw_text_mesh(mesh, dark));
+                }
+            }
+        }
         for (k, (_, at, scale, colour, _)) in items.iter().enumerate() {
             let Some(mesh) = meshes[k] else { continue };
             let ops = [crate::sunrise::PoseOp::Translate(at[0], at[1]), crate::sunrise::PoseOp::Scale(*scale, *scale)];

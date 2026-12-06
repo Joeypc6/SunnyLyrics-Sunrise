@@ -136,6 +136,7 @@ impl Mod {
 
     fn world(host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {
         game::meshes::prepare(host);
+        game::sdf::begin(host);
         game::world::track_camera(event.view);
         let (cfg, snap) = snap(host);
         let shown = game::visible() && !(cfg.hide_paused && game::idle(&snap));
@@ -144,6 +145,7 @@ impl Mod {
         } else {
             game::world::draw(event.view, event.draw, &cfg, &snap, shown);
         }
+        game::sdf::flush(host, event.draw, event.view.camera.position);
     }
 }
 
@@ -234,6 +236,11 @@ impl Hooks for Mod {
 
     fn client_resources_reloaded(&self, _context: &dyn ClientReloadHost, _event: &mut ClientResourcesReloadedEvent) {
         game::forget_lang();
+        game::sdf::forget();
+    }
+
+    fn register_render_pipelines(&self, _context: &RegistrationContext, event: &mut RegisterRenderPipelinesEvent<'_>) {
+        game::sdf::register_pipelines(event);
     }
 
     // ---- Listening party (spec 04) ----
