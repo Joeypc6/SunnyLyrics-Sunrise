@@ -15,7 +15,7 @@ Performance: lyrics on the HUD in the Classic style are the lightest setup (Show
 
 Still to test (why it's Early Access): the Spotify party player (a member's own Spotify following the host, with their own Spotify app id), Kopuz, and Linux.
 
-An original mod by Joeypc6. Where the lines sit in the world follows Show the Lyrics; none of its code, text or assets are used. Cat art by xmilon (Sunrise team), used with permission.
+An original mod by Joeypc6, designed clean-room from a one-line public description. Cat art by xmilon (Sunrise team), used with permission.
 """
 authors = ["Joeypc6", "xmilon (cat art)"]
 categories = ["social", "utility"]

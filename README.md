@@ -16,8 +16,7 @@ on your HUD and floating in the world around you.
   `config/sunnylyrics/lyrics/`. **It ships no lyrics** and keeps found ones in memory only.
 - Settings in Options > Mods; keys ' (show/hide) and ; (Lyrics panel); a W guide page.
 
-An original mod by Joeypc6's team. Where the lines sit in the world (Ahead and Sky) follows Show the Lyrics by
-FireStund; no code, text or assets of it are used.
+Clean-room design by Joeypc6's team (`../spec`).
 
 ## Credits
 

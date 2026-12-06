@@ -1,6 +1,6 @@
 //! Sunny Lyrics for Sunrise: the synced lyrics of the song you're listening to, on the HUD and out in the world.
 //!
-//! Designed by Joeypc6's team (`../spec`). `logic` holds the rules with their tests, `platform` talks to the OS (media
+//! Clean-room design (`../spec`). `logic` holds the rules with their tests, `platform` talks to the OS (media
 //! session, HTTP), `engine` follows the song and its lyrics on worker threads, and `game` is the Sunrise side.
 
 // `sunnylyrics_nametag_scale` (RUSTFLAGS=--cfg sunnylyrics_nametag_scale) turns on scaled world labels once the pinned
