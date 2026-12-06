@@ -220,14 +220,14 @@ pub fn prepare(host: &dyn ClientHost) {
         let mut old: Vec<TextMeshRef> = Vec::new();
         if frame.is_multiple_of(SWEEP_EVERY) {
             c.map.retain(|_, e| {
-                let keep = frame - e.used <= KEEP_FRAMES;
+                let keep = !crate::logic::perf::stale(frame, e.used, KEEP_FRAMES);
                 if !keep {
                     old.push(e.mesh);
                 }
                 keep
             });
             c.glyphs.retain(|_, e| {
-                let keep = frame - e.used <= KEEP_FRAMES;
+                let keep = !crate::logic::perf::stale(frame, e.used, KEEP_FRAMES);
                 if !keep {
                     old.push(e.mesh);
                 }

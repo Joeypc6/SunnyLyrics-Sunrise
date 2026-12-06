@@ -146,6 +146,7 @@ pub fn draw_line_now(d: &mut dyn DrawContext, text: &str, at: [f32; 2], scale: f
             });
             if drawn.is_ok() {
                 crate::perf_count(1);
+                crate::perf_calls(3 + if soft { 2 * SOFT_SHADOW.len() as u64 } else { 0 });
                 return;
             }
             super::meshes::forget(&key);
@@ -472,7 +473,8 @@ pub fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, cfg: &Cfg, snap: &Sn
 #[allow(clippy::too_many_arguments)]
 fn draw_rows(d: &mut dyn DrawContext, cfg: &Cfg, pal: &[u32; 3], rows: &[Row], cx: f32, y0: f32, fade_in: f32, grow: f32, secs: f32, now: i64, anim: &mut Anim) {
     let s = cfg.hud_scale;
-    let animated = cfg.style.animated();
+    // A row with no per-glyph animation (Classic) is drawn whole from one retained mesh; the others per glyph.
+    let animated = !crate::logic::perf::row_is_static(cfg.style);
     let mut y = y0;
     let mut current_row = 0usize;
     for row in rows {

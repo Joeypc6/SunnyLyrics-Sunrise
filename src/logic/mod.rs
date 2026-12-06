@@ -14,6 +14,7 @@ pub mod lrc;
 pub mod lrclib;
 pub mod names;
 pub mod party;
+pub mod perf;
 pub mod spotify;
 pub mod style;
 

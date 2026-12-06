@@ -375,6 +375,9 @@ fn mesh_tag_in(d: &mut dyn WorldDrawContext, at: [f64; 3], f: &Facing, scale: f6
             return true;
         }
     }
+    if !crate::logic::perf::visible(argb) {
+        return true;
+    }
     let ring = !backdrop && super::font::styled();
     let width = |d: &dyn WorldDrawContext| if centre { d.text_width(&super::font::world_text(text)) } else { 0.0 };
     let options = || {
@@ -387,6 +390,7 @@ fn mesh_tag_in(d: &mut dyn WorldDrawContext, at: [f64; 3], f: &Facing, scale: f6
     let key = format!("n{}{}{}{}|{text}", centre as u8, see_through as u8, backdrop as u8, ring as u8);
     let Some(mesh) = crate::span("w.get", || super::meshes::get(&key, || super::font::world_text(text), options)) else { return false };
     crate::perf_count(1);
+    crate::perf_calls(1 + if ring { 8 } else { 0 });
     if ring {
         ring_draw(d, mesh, f.at(at, 0.0, 0.5 * scale), f, scale, argb);
     }
@@ -416,6 +420,9 @@ fn smooth_place(origin: [f64; 3], f: &Facing, scale: f64, through: bool, ring: b
 fn ring_draw(d: &mut dyn WorldDrawContext, mesh: crate::sunrise::TextMeshRef, at: [f64; 3], f: &Facing, scale: f64, argb: u32) {
     let px = 0.025 * scale;
     let a = ((argb >> 24) * (super::meshes::RING_ARGB >> 24)) / 255;
+    if a == 0 {
+        return;
+    }
     let dark = a << 24;
     let back = f.out(at, -0.004 * scale);
     for (dx, dy) in super::meshes::RING {
@@ -438,7 +445,11 @@ fn glyph_tag_in(d: &mut dyn WorldDrawContext, mesh: Option<crate::sunrise::TextM
         }
     }
     let Some(mesh) = mesh else { return false };
+    if !crate::logic::perf::visible(argb) {
+        return true;
+    }
     crate::perf_count(1);
+    crate::perf_calls(1 + if super::font::styled() { 8 } else { 0 });
     if super::font::styled() {
         ring_draw(d, mesh, f.at(at, 0.0, 0.5 * scale), f, scale, argb);
     }

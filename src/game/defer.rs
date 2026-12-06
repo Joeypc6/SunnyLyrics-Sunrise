@@ -55,6 +55,10 @@ pub fn clip() -> Option<[f32; 4]> {
 }
 
 pub fn push(p: Prim) {
+    // Alpha 0 changes no pixel: not sent to the host.
+    if !crate::logic::perf::visible(p.argb) {
+        return;
+    }
     PEND.with(|v| v.borrow_mut().push(p));
 }
 
@@ -82,6 +86,10 @@ pub fn flush(d: &mut dyn DrawContext) {
         return;
     }
     let mut failed: Vec<usize> = Vec::new();
+    if crate::perf_on() {
+        let shape: Vec<(u8, Option<[f32; 4]>)> = items.iter().map(|p| ((p.argb >> 24) as u8, p.clip)).collect();
+        crate::perf_calls(crate::logic::perf::gui_calls(&shape).total() as u64);
+    }
     let drawn = d.draw_gui(&mut |c: &mut dyn GuiCanvas| {
         // Runs of items under one scissor share one scope (a scope with a clip costs the game more than an item).
         let mut k = 0;
@@ -90,11 +98,10 @@ pub fn flush(d: &mut dyn DrawContext) {
             let end = k + items[k..].iter().take_while(|p| p.clip == clip).count();
             let mut run = |c: &mut dyn GuiCanvas| -> Result<(), GuiDrawError> {
                 for (j, p) in items[k..end].iter().enumerate() {
-                    let ops = [PoseOp::Translate(p.at[0], p.at[1]), PoseOp::Scale(p.scale, p.scale)];
-                    let r = c.scope(&ops, None, &mut |c: &mut dyn GuiCanvas| match p.shadow_off {
-                        Some(o) => c.scope(&[PoseOp::Translate(o, o)], None, &mut |c: &mut dyn GuiCanvas| c.draw_text_mesh(p.mesh, p.argb)),
-                        None => c.draw_text_mesh(p.mesh, p.argb),
-                    });
+                    // One scope a copy: a shadow's offset is folded into the translate (it took a second scope).
+                    let (at, s) = crate::logic::perf::flat_pose(p.at, p.scale, p.shadow_off);
+                    let ops = [PoseOp::Translate(at[0], at[1]), PoseOp::Scale(s, s)];
+                    let r = c.scope(&ops, None, &mut |c: &mut dyn GuiCanvas| c.draw_text_mesh(p.mesh, p.argb));
                     if r.is_err() {
                         failed.push(k + j);
                     }

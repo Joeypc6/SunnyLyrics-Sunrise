@@ -228,6 +228,10 @@ fn posed_row(d: &mut dyn WorldDrawContext, at: [f64; 3], right: [f64; 3], back: 
     let key = |kind: &str, i: usize| format!("w{kind}{i}|{colour:x}|{glow_level}|{show}|{row}");
     let draw = |d: &mut dyn WorldDrawContext, key: String, origin: [f64; 3], text: &Text, full: WorldTextOptions, fade: f32| {
         if let Some(mesh) = super::meshes::get(&key, || text.clone(), || full) {
+            if !crate::logic::perf::visible(argb(0xFF_FFFF, fade)) {
+                return;
+            }
+            crate::perf_calls(1);
             if d.draw_text_mesh(mesh, origin, pose, argb(0xFF_FFFF, fade)).is_ok() {
                 return;
             }

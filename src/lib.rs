@@ -33,7 +33,7 @@ fn snap(host: &dyn ClientHost) -> (std::sync::Arc<game::settings::Cfg>, engine::
 /// 1000 frames the game log gets the mean µs per call of each, for the 0.1 ms budget check. Off, it costs one
 /// relaxed load per hook.
 mod perf {
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
+    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed};
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     /// Per hook: total ns, calls, the slowest call (ns) and calls over 100 µs, since the last log line.
     pub static GUI: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
@@ -43,6 +43,11 @@ mod perf {
     static FRAME: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
     /// Text draws issued since the last log line.
     pub static DRAWS: AtomicU64 = AtomicU64::new(0);
+    /// Host calls (text draws and GUI scopes, ring copies counted) since the last log line.
+    pub static CALLS: AtomicU64 = AtomicU64::new(0);
+    /// Per hook (GUI, world): hook time histograms of the window, 1 us bins (`logic::perf`).
+    static GUI_HIST: [AtomicU32; crate::logic::perf::BINS] = [const { AtomicU32::new(0) }; crate::logic::perf::BINS];
+    static WORLD_HIST: [AtomicU32; crate::logic::perf::BINS] = [const { AtomicU32::new(0) }; crate::logic::perf::BINS];
     static LOGGED: AtomicBool = AtomicBool::new(false);
     /// Diagnostic lines from inside the timed hooks, written with the perf line after its timer stops: a write to
     /// stderr can take milliseconds and showed up as hook spikes.
@@ -73,6 +78,10 @@ mod perf {
         let r = f();
         let ns = t.elapsed().as_nanos() as u64;
         slot[0].fetch_add(ns, Relaxed);
+        let hist = if std::ptr::eq(slot, &GUI) { Some(&GUI_HIST) } else if std::ptr::eq(slot, &WORLD) { Some(&WORLD_HIST) } else { None };
+        if let Some(h) = hist {
+            h[crate::logic::perf::bin(ns)].fetch_add(1, Relaxed);
+        }
         slot[2].fetch_max(ns, Relaxed);
         if ns > 100_000 {
             slot[3].fetch_add(1, Relaxed);
@@ -111,6 +120,19 @@ mod perf {
                 t.0
             );
             let _ = (g.1, w.1, t.1);
+            {
+                use crate::logic::perf::percentile;
+                let take = |h: &[AtomicU32]| -> Vec<u32> { h.iter().map(|b| b.swap(0, Relaxed)).collect() };
+                let (gh, wh) = (take(&GUI_HIST), take(&WORLD_HIST));
+                let calls = CALLS.swap(0, Relaxed) as f64 / n as f64;
+                eprintln!(
+                    "sunnylyrics perf pct: gui p50 {} p90 {} world p50 {} p90 {} us, {calls:.1} host calls/frame",
+                    percentile(&gh, 0.5),
+                    percentile(&gh, 0.9),
+                    percentile(&wh, 0.5),
+                    percentile(&wh, 0.9)
+                );
+            }
             let sy = &crate::engine::SYNC;
             let (k, mx, sum, seeks) = (sy[0].swap(0, Relaxed), sy[1].swap(0, Relaxed), sy[2].swap(0, Relaxed), sy[3].swap(0, Relaxed));
             eprintln!("sunnylyrics sync: {k} samples, error max {mx} ms, mean {} ms, {seeks} seeks", sum.checked_div(k).unwrap_or(0));
@@ -215,6 +237,13 @@ pub(crate) fn perf_line(line: String) {
 /// Whether `SUNNYLYRICS_PERF` timing is on.
 pub(crate) fn perf_on() -> bool {
     perf::on()
+}
+
+/// Host calls (draws and scopes) made, for the perf log's per-frame count.
+pub(crate) fn perf_calls(n: u64) {
+    if perf::on() {
+        perf::CALLS.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 pub(crate) fn perf_count(n: u64) {
