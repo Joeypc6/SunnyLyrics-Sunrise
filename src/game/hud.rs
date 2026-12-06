@@ -75,7 +75,7 @@ fn laid(d: &dyn DrawContext, text: &str) -> std::sync::Arc<Laid> {
 /// glyph by glyph from the font's own metrics: joined letters touch, marks sit on their letter, the Hindi ि comes
 /// first (2026-11-28 user test: "gaps between letters"). Others go to the font as one string.
 pub fn draw_line(d: &mut dyn DrawContext, text: &str, at: [f32; 2], scale: f32, argb: u32, shadow: bool) {
-    let l = laid(&*d, text);
+    let l = crate::span("h.laid", || laid(&*d, text));
     let ops = [crate::sunrise::PoseOp::Translate(at[0], at[1]), crate::sunrise::PoseOp::Scale(scale, scale)];
     // A smooth font's shadow is drawn by the mod a fraction of a font pixel down and right (the engine's steps a whole
     // font pixel: a hard, doubled copy at a large GUI scale, the user's 2026-12-06 shots).
@@ -85,10 +85,10 @@ pub fn draw_line(d: &mut dyn DrawContext, text: &str, at: [f32; 2], scale: f32, 
     if l.2.is_some() || l.1.is_none() {
         let key = format!("g{}{}", u8::from(shadow), text);
         let one = l.2.clone();
-        let mesh = super::meshes::get(&key, || one.unwrap_or_else(|| Text::literal(text)), || {
+        let mesh = crate::span("h.mesh_get", || super::meshes::get(&key, || one.unwrap_or_else(|| Text::literal(text)), || {
             let o = WorldTextOptions::default();
             if shadow { o.with_shadow() } else { o }
-        });
+        }));
         if let Some(mesh) = mesh {
             let drawn = d.draw_gui(&mut |c: &mut dyn GuiCanvas| {
                 c.scope(&ops, None, &mut |c: &mut dyn GuiCanvas| {
@@ -339,11 +339,11 @@ pub fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, cfg: &Cfg, snap: &Sn
     let [gw, gh] = d.size();
     match cfg.layout {
         Layout::Compact => return draw_compact(d, cfg, snap),
-        Layout::Card => return draw_card(d, cfg, snap),
-        Layout::Strip => return draw_strip(d, cfg, snap),
+        Layout::Card => return crate::span("h.card", || draw_card(d, cfg, snap)),
+        Layout::Strip => return crate::span("h.strip", || draw_strip(d, cfg, snap)),
         _ => {}
     }
-    let Some((rows, idx)) = rows(&*d, cfg, snap, gw) else { return };
+    let Some((rows, idx)) = crate::span("h.rows", || rows(&*d, cfg, snap, gw)) else { return };
     let now = crate::platform::now_ms();
     let mut anim = ANIM.lock().unwrap_or_else(|e| e.into_inner());
     if anim.epoch != snap.epoch {
@@ -415,7 +415,7 @@ pub fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, cfg: &Cfg, snap: &Sn
         d.text_scaled(&chip, [cx - w / 2.0, top - line_h() * cs - 2.0], cs, argb(colour, a * 0.9), cfg.shadow);
     }
     let y = top + 4.0 + slide + if animated { 2.0 } else { 0.0 };
-    draw_rows(d, cfg, &pal, &rows, cx, y, fade_in, grow, secs, now, &mut anim);
+    crate::span("h.draw_rows", || draw_rows(d, cfg, &pal, &rows, cx, y, fade_in, grow, secs, now, &mut anim));
 }
 
 /// Draw `rows` centred on `cx` from `y` down (the ribbon, Floating and Card share it).

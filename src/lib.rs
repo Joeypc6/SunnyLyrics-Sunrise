@@ -48,6 +48,8 @@ mod perf {
     /// stderr can take milliseconds and showed up as hook spikes.
     pub static LINES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    /// Named parts of the hooks (`crate::span`): total ns and calls since the last log line.
+    pub static SPANS: std::sync::Mutex<Vec<(&'static str, u64, u64)>> = std::sync::Mutex::new(Vec::new());
     /// Seconds since START at the last log line.
     static LAST: AtomicU64 = AtomicU64::new(0);
 
@@ -113,6 +115,14 @@ mod perf {
                 crate::game::meshes::MAKE_MAX.swap(0, Relaxed) as f64 / 1000.0,
                 crate::game::meshes::PREPARE_MAX.swap(0, Relaxed) as f64 / 1000.0
             );
+            {
+                let mut sp = SPANS.lock().unwrap_or_else(|e| e.into_inner());
+                if !sp.is_empty() {
+                    let parts: Vec<String> = sp.iter().map(|(name, ns, k)| format!("{name} {:.1}us x{:.1}", *ns as f64 / n as f64 / 1000.0, *k as f64 / n as f64)).collect();
+                    eprintln!("sunnylyrics spans (per frame): {}", parts.join(", "));
+                    sp.clear();
+                }
+            }
             for line in std::mem::take(&mut *LINES.lock().unwrap_or_else(|e| e.into_inner())) {
                 eprintln!("{line}");
             }
@@ -124,28 +134,28 @@ mod perf {
 
 impl Mod {
     fn gui(host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
-        game::meshes::prepare(host);
-        let (cfg, snap) = snap(host);
+        span("g.prepare", || game::meshes::prepare(host));
+        let (cfg, snap) = span("g.snap", || snap(host));
         // The now-playing card shows even with the lyrics hidden.
-        game::hud::draw_corner(host, event.draw, &cfg, &snap);
+        span("g.corner", || game::hud::draw_corner(host, event.draw, &cfg, &snap));
         if !game::visible() || (cfg.hide_paused && game::idle(&snap)) {
             return;
         }
-        game::hud::draw(host, event.draw, &cfg, &snap);
+        span("g.hud", || game::hud::draw(host, event.draw, &cfg, &snap));
     }
 
     fn world(host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {
-        game::meshes::prepare(host);
-        game::sdf::begin(host);
+        span("w.prepare", || game::meshes::prepare(host));
+        span("w.sdf_begin", || game::sdf::begin(host));
         game::world::track_camera(event.view);
-        let (cfg, snap) = snap(host);
+        let (cfg, snap) = span("w.snap", || snap(host));
         let shown = game::visible() && !(cfg.hide_paused && game::idle(&snap));
         if cfg.style == logic::style::Style::Scene {
-            game::scene::draw(event.view, event.draw, &cfg, &snap, shown && cfg.show != game::settings::Where::Hud);
+            span("w.scene", || game::scene::draw(event.view, event.draw, &cfg, &snap, shown && cfg.show != game::settings::Where::Hud));
         } else {
-            game::world::draw(event.view, event.draw, &cfg, &snap, shown);
+            span("w.world", || game::world::draw(event.view, event.draw, &cfg, &snap, shown));
         }
-        game::sdf::flush(host, event.draw, event.view.camera.position);
+        span("w.sdf_flush", || game::sdf::flush(host, event.draw, event.view.camera.position));
     }
 }
 
@@ -160,6 +170,25 @@ pub(crate) fn perf_probe_widths(width: impl Fn(&str) -> f32) {
     for g in ["\u{092C}", "\u{093E}", "\u{093F}", "\u{0930}", "\u{094D}", "\u{0E01}", "\u{0E34}", "\u{092C}\u{093E}"] {
         eprintln!("sunnylyrics probe: {:?} game {} table {:?}", g, width(g), crate::logic::arabic::metrics(g));
     }
+}
+
+/// With `SUNNYLYRICS_PERF`: run `f` and add its time to the named part of the perf log.
+pub(crate) fn span<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
+    if !perf::on() {
+        return f();
+    }
+    let t = std::time::Instant::now();
+    let r = f();
+    let ns = t.elapsed().as_nanos() as u64;
+    let mut sp = perf::SPANS.lock().unwrap_or_else(|e| e.into_inner());
+    match sp.iter_mut().find(|e| e.0 == name) {
+        Some(e) => {
+            e.1 += ns;
+            e.2 += 1;
+        }
+        None => sp.push((name, ns, 1)),
+    }
+    r
 }
 
 /// Queue a `SUNNYLYRICS_PERF` diagnostic line for the next perf log (kept to 200 lines).
