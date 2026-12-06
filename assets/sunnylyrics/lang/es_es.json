@@ -176,6 +176,8 @@
   "sunnylyrics.setting.scene_colours": "Colores de escena",
   "sunnylyrics.setting.scene_colours.tooltip": "Los colores de línea del estilo Escena.",
   "sunnylyrics.setting.see_through": "Ver a través de paredes",
+  "sunnylyrics.setting.world_ambient": "Colores del entorno",
+  "sunnylyrics.setting.world_ambient.tooltip": "La letra en el mundo toma los colores de tu alrededor: ardiente junto al fuego o la lava, morada en un bosque distorsionado o cerca de endermen, verde cerca de zombis o en zonas verdes.",
   "sunnylyrics.setting.shadow": "Sombra del texto",
   "sunnylyrics.setting.show": "Mostrar letras",
   "sunnylyrics.setting.show.tooltip": "Encuentra tu canción con los controles multimedia del sistema en Windows y con playerctl en Linux.",

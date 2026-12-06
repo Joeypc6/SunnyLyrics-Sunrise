@@ -1,5 +1,6 @@
 //! The Sunrise side: settings, keys, the HUD, the world labels and the panel.
 
+pub mod ambient;
 pub mod art;
 pub mod cats;
 pub mod hud;
@@ -189,6 +190,7 @@ pub fn client_tick(host: &mut dyn ClientHost) {
     }
     drop(last);
     let tick = TICKS.fetch_add(1, Ordering::Relaxed);
+    ambient::tick(&*host, tick, cfg.world_ambient && visible() && cfg.show != settings::Where::Hud, cfg.highlight);
     // Glyph widths for the world labels: the current and next lines, measured once each (game font, no drawing).
     {
         let snap = crate::engine::snap(cfg.engine.offset_ms);

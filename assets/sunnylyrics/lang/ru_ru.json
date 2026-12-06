@@ -176,6 +176,8 @@
   "sunnylyrics.setting.scene_colours": "Цвета сцены",
   "sunnylyrics.setting.scene_colours.tooltip": "Цвета строк стиля «Сцена».",
   "sunnylyrics.setting.see_through": "Видно сквозь стены",
+  "sunnylyrics.setting.world_ambient": "Цвета окружения",
+  "sunnylyrics.setting.world_ambient.tooltip": "Текст в мире принимает цвета вокруг вас: огненный у костра или лавы, фиолетовый в искажённом лесу или рядом с эндерменами, зелёный рядом с зомби или среди зелени.",
   "sunnylyrics.setting.shadow": "Тень текста",
   "sunnylyrics.setting.show": "Показывать текст",
   "sunnylyrics.setting.show.tooltip": "Находит песню через системное управление медиа в Windows и через playerctl в Linux.",

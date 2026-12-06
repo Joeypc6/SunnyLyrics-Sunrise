@@ -176,6 +176,8 @@
   "sunnylyrics.setting.scene_colours": "Couleurs de scène",
   "sunnylyrics.setting.scene_colours.tooltip": "Les couleurs de ligne du style Scène.",
   "sunnylyrics.setting.see_through": "Visible à travers les murs",
+  "sunnylyrics.setting.world_ambient": "Couleurs de l'environnement",
+  "sunnylyrics.setting.world_ambient.tooltip": "Les paroles dans le monde prennent les couleurs autour de toi : ardentes près d'un feu ou de la lave, violettes dans une forêt biscornue ou près d'endermen, vertes près de zombies ou dans la verdure.",
   "sunnylyrics.setting.shadow": "Ombre du texte",
   "sunnylyrics.setting.show": "Afficher les paroles",
   "sunnylyrics.setting.show.tooltip": "Trouve ton titre via les commandes multimédia du système sous Windows, et avec playerctl sous Linux.",

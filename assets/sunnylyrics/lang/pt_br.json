@@ -176,6 +176,8 @@
   "sunnylyrics.setting.scene_colours": "Cores da cena",
   "sunnylyrics.setting.scene_colours.tooltip": "As cores de linha do estilo Cena.",
   "sunnylyrics.setting.see_through": "Ver através de paredes",
+  "sunnylyrics.setting.world_ambient": "Cores do ambiente",
+  "sunnylyrics.setting.world_ambient.tooltip": "A letra no mundo assume as cores ao seu redor: ardente perto de fogo ou lava, roxa numa floresta distorcida ou perto de endermen, verde perto de zumbis ou em áreas verdes.",
   "sunnylyrics.setting.shadow": "Sombra do texto",
   "sunnylyrics.setting.show": "Mostrar letras",
   "sunnylyrics.setting.show.tooltip": "Acha sua música pelos controles de mídia do sistema no Windows e com playerctl no Linux.",

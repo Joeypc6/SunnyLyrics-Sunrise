@@ -51,7 +51,7 @@ immer eine Zeile auf einmal:
 - **Himmel**: jede Zeile hoch oben auf einem Ring, 20 Blöcke um dich und 14 hoch, abwechselnd vorne, rechts und links,
   zu dir herab geneigt.
 
-Die Zeilen sind durch Wände zu sehen (**Durch Wände sehen**, standardmäßig an). **Platzierung: HUD** zeigt sie
+Die Zeilen sind durch Wände zu sehen (**Durch Wände sehen**, standardmäßig an). **Farben der Umgebung** (standardmäßig an) färbt sie nach dem, was um dich ist: feurig an Feuer oder Lava, lila im Wirrwald oder bei Endermen, grün bei Zombies oder im Grünen; wo nichts Farbe hat, bleibt die Farbe des Stils. **Platzierung: HUD** zeigt sie
 stattdessen auf dem Bildschirm.
 
 ## HUD-Layouts

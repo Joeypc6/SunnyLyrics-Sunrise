@@ -49,7 +49,7 @@ time:
   along (all the way from 20), and new lines go further out and bigger. **Distance** and **Height** move it.
 - **Sky**: each line up on a ring 20 blocks round and 14 high, ahead, right and left in turn, leaning down to face you.
 
-Lines show through walls (**See through walls**, on by default). **Placement: HUD** shows them on your screen instead.
+Lines show through walls (**See through walls**, on by default). **Colours from the surroundings** (on by default) tints them by what is around you: fiery by a fire or lava, purple in a warped forest or near endermen, green near zombies or in green country; where nothing around has a colour, they keep the style's colour. **Placement: HUD** shows them on your screen instead.
 
 ## HUD layouts
 

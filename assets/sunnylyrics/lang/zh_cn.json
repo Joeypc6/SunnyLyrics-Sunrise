@@ -176,6 +176,8 @@
   "sunnylyrics.setting.scene_colours": "场景颜色",
   "sunnylyrics.setting.scene_colours.tooltip": "场景样式的歌词行颜色。",
   "sunnylyrics.setting.see_through": "透墙可见",
+  "sunnylyrics.setting.world_ambient": "环境配色",
+  "sunnylyrics.setting.world_ambient.tooltip": "世界中的歌词会染上你周围的颜色：在火堆或岩浆旁是火焰色，在诡异森林或末影人附近是紫色，在僵尸附近或绿地中是绿色。",
   "sunnylyrics.setting.shadow": "文字阴影",
   "sunnylyrics.setting.show": "显示歌词",
   "sunnylyrics.setting.show.tooltip": "在 Windows 上通过系统媒体控制、在 Linux 上通过 playerctl 找到你的歌曲。",

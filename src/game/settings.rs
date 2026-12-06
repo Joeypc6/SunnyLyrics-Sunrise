@@ -90,6 +90,8 @@ pub struct Cfg {
     pub world_height: f64,
     pub world_backdrop: bool,
     pub see_through: bool,
+    /// World lyrics take their colour from the surroundings (fire, biome, mobs, the ground).
+    pub world_ambient: bool,
     pub party_player: PartyPlayer,
     pub style: crate::logic::style::Style,
     pub sparkles: bool,
@@ -180,6 +182,7 @@ pub const DEFS: &[Def] = &[
     Def { key: "cat_choice", label: ("sunnylyrics.setting.cat_choice", "Cats"), kind: Choice(&[("sunnylyrics.option.cats_random", "Random cats"), ("sunnylyrics.option.cats_fixed", "Tabby and Siamese")], 0), page: Display, tip: Some(("sunnylyrics.setting.cat_choice.tooltip", "Random cats: a new pair of cats each time you open the panel, from fourteen coats. Tabby and Siamese: always the Sunrise launcher's two.")) },
     Def { key: "world_backdrop", label: ("sunnylyrics.setting.world_backdrop", "Backdrop (Classic)"), kind: Toggle(false), page: World, tip: None },
     Def { key: "see_through", label: ("sunnylyrics.setting.see_through", "See through walls"), kind: Toggle(true), page: World, tip: None },
+    Def { key: "world_ambient", label: ("sunnylyrics.setting.world_ambient", "Colours from the surroundings"), kind: Toggle(true), page: World, tip: Some(("sunnylyrics.setting.world_ambient.tooltip", "Lyrics in the world take on the colours around you: fiery by a fire or lava, purple in a warped forest or near endermen, green near zombies or in green country.")) },
     Def { key: "offset", label: ("sunnylyrics.setting.offset", "Line timing"), kind: Range(-5000.0, 5000.0, 10.0, 0.0, " ms"), page: Sync, tip: Some(("sunnylyrics.setting.offset.tooltip", "Positive values show each line earlier. Applies to every song.")) },
     Def { key: "word_offset", label: ("sunnylyrics.setting.word_offset", "Word timing"), kind: Range(-1000.0, 1000.0, 10.0, 0.0, " ms"), page: Sync, tip: Some(("sunnylyrics.setting.word_offset.tooltip", "Moves only the word-by-word fill and reveal. Positive values light each word earlier.")) },
     Def { key: "fetch_online", label: ("sunnylyrics.setting.fetch_online", "Fetch lyrics online (LRCLIB)"), kind: Toggle(true), page: Sync, tip: Some(("sunnylyrics.setting.fetch_online.tooltip", "Only the song's title, artist, album and length are sent to lrclib.net.")) },
@@ -326,6 +329,7 @@ pub fn read(h: &dyn ClientHost) -> Cfg {
         world_height: f(h, "world_height"),
         world_backdrop: b(h, "world_backdrop"),
         see_through: b(h, "see_through"),
+        world_ambient: b(h, "world_ambient"),
         party_player: match c(h, "party_player") {
             1 => PartyPlayer::Spotify,
             2 => PartyPlayer::Kopuz,

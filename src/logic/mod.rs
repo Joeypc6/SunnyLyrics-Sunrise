@@ -1,5 +1,6 @@
 //! Every rule of the spec as plain Rust, with the acceptance tests of `spec/tests.md`. No Sunrise types.
 
+pub mod ambient;
 pub mod apps;
 pub mod arabic;
 mod arabic_metrics;

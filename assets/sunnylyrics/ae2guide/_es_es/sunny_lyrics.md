@@ -50,7 +50,7 @@ línea cada vez:
 - **Cielo**: cada línea en lo alto, en un anillo de 20 bloques a tu alrededor y 14 de alto, delante, a la derecha y a la
   izquierda por turnos, inclinada para mirarte.
 
-Las líneas se ven a través de las paredes (**Ver a través de paredes**, activado por defecto). **Ubicación: HUD** las
+Las líneas se ven a través de las paredes (**Ver a través de paredes**, activado por defecto). **Colores del entorno** (activado por defecto) las tiñe según lo que te rodea: ardientes junto al fuego o la lava, moradas en un bosque distorsionado o cerca de endermen, verdes cerca de zombis o en zonas verdes; donde nada tiene color, mantienen el del estilo. **Ubicación: HUD** las
 muestra en tu pantalla.
 
 ## Diseños del HUD

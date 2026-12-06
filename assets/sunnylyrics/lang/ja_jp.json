@@ -176,6 +176,8 @@
   "sunnylyrics.setting.scene_colours": "シーンの色",
   "sunnylyrics.setting.scene_colours.tooltip": "シーンスタイルの行の色です。",
   "sunnylyrics.setting.see_through": "壁越しに表示",
+  "sunnylyrics.setting.world_ambient": "周りの色",
+  "sunnylyrics.setting.world_ambient.tooltip": "ワールド内の歌詞が周りの色に染まります。焚き火や溶岩の近くでは炎の色、歪んだ森やエンダーマンの近くでは紫、ゾンビの近くや緑の多い場所では緑になります。",
   "sunnylyrics.setting.shadow": "文字の影",
   "sunnylyrics.setting.show": "歌詞を表示",
   "sunnylyrics.setting.show.tooltip": "Windows ではシステムのメディアコントロール、Linux では playerctl で曲を見つけます。",

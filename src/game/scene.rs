@@ -123,11 +123,13 @@ pub fn tick(host: &mut dyn ClientHost, cfg: &Cfg, snap: &Snap, sparkles: bool) {
         let at = [eye[0] + dir[0] * keep + lead[0], eye[1] + dir[1] * keep + lead[1], eye[2] + dir[2] * keep + lead[2]];
         let mut s = scene();
         if s.index == Some(index) {
-            let colour = match cfg.scene_colours {
+            // Colours from the surroundings win over the Scene colours setting.
+            let around = if cfg.world_ambient { super::ambient::colour() } else { None };
+            let colour = around.unwrap_or_else(|| match cfg.scene_colours {
                 1 => cfg.highlight & 0xFF_FFFF,
                 2 => snap.palette.unwrap_or(style::VIBRANT)[s.colour_i % 3],
                 _ => SCENE[s.colour_i % SCENE.len()],
-            };
+            });
             s.colour_i += 1;
             for l in &mut s.labels {
                 l.fading.get_or_insert(0.0);

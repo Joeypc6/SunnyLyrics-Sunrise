@@ -176,6 +176,8 @@
   "sunnylyrics.setting.scene_colours": "Scene colours",
   "sunnylyrics.setting.scene_colours.tooltip": "The Scene style's line colours.",
   "sunnylyrics.setting.see_through": "See through walls",
+  "sunnylyrics.setting.world_ambient": "Colours from the surroundings",
+  "sunnylyrics.setting.world_ambient.tooltip": "Lyrics in the world take on the colours around you: fiery by a fire or lava, purple in a warped forest or near endermen, green near zombies or in green country.",
   "sunnylyrics.setting.shadow": "Text shadow",
   "sunnylyrics.setting.show": "Show lyrics",
   "sunnylyrics.setting.show.tooltip": "Finds your song through the system media controls on Windows, and with playerctl on Linux.",

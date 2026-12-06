@@ -37,6 +37,17 @@ fn unix_ms(universal: i64) -> i64 {
     universal / 10_000 - 11_644_473_600_000
 }
 
+/// The session Windows calls current; for scripted tests, `SUNNYLYRICS_SOURCE` picks the session whose app id contains
+/// it instead (so a test's silent player wins over music already playing on the PC).
+fn pick_session(manager: &Manager) -> Option<windows::Media::Control::GlobalSystemMediaTransportControlsSession> {
+    if let Some(needle) = std::env::var("SUNNYLYRICS_SOURCE").ok().filter(|s| !s.is_empty()) {
+        let needle = needle.to_ascii_lowercase();
+        let sessions = manager.GetSessions().ok()?;
+        return sessions.into_iter().find(|s| s.SourceAppUserModelId().is_ok_and(|id| id.to_string_lossy().to_ascii_lowercase().contains(&needle)));
+    }
+    manager.GetCurrentSession().ok()
+}
+
 pub fn poll_media() -> Result<NowPlaying, MediaError> {
     com();
     let manager = MANAGER.with(|m| {
@@ -47,7 +58,7 @@ pub fn poll_media() -> Result<NowPlaying, MediaError> {
         m.clone()
     });
     let Some(manager) = manager else { return Err(MediaError::Unsupported("media session manager unavailable")) };
-    let session = manager.GetCurrentSession().map_err(|_| MediaError::Nothing)?;
+    let session = pick_session(&manager).ok_or(MediaError::Nothing)?;
     let props = session.TryGetMediaPropertiesAsync().and_then(|op| op.join()).map_err(|_| MediaError::Nothing)?;
     let title = props.Title().map(|s| s.to_string_lossy()).unwrap_or_default();
     if title.trim().is_empty() {
@@ -167,7 +178,7 @@ pub fn request(req: &super::Request) -> Result<Response, String> {
 pub fn control(c: super::Control) {
     com();
     let Ok(manager) = Manager::RequestAsync().and_then(|op| op.join()) else { return };
-    let Ok(session) = manager.GetCurrentSession() else { return };
+    let Some(session) = pick_session(&manager) else { return };
     let op = match c {
         super::Control::Previous => session.TrySkipPreviousAsync(),
         super::Control::PlayPause => session.TryTogglePlayPauseAsync(),

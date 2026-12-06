@@ -406,7 +406,7 @@ fn place_probe(eye: [f64; 3], mid: [f64; 3], yaw: f64, pitch: f64, now: i64) {
         use std::sync::atomic::Ordering::Relaxed;
         let m = &super::meshes::MISSES;
         let (miss, derr, perr) = (m.swap(0, Relaxed), super::meshes::DRAW_ERRORS.swap(0, Relaxed), super::meshes::PREP_ERRORS.load(Relaxed));
-        crate::perf_line(format!("sunnylyrics follow: top speed {:.1} m/s, distance {:.2}..{:.2} m, off view {:.1}..{:.1} deg, riding {}, mesh misses {miss}, draw errors {derr}, prepare errors {perr}", p.speed, p.dist.0, p.dist.1, p.off.0, p.off.1, RIDING.load(Relaxed)));
+        crate::perf_line(format!("sunnylyrics follow: top speed {:.1} m/s, distance {:.2}..{:.2} m, off view {:.1}..{:.1} deg, riding {}, ambient {}, mesh misses {miss}, draw errors {derr}, prepare errors {perr}", p.speed, p.dist.0, p.dist.1, p.off.0, p.off.1, RIDING.load(Relaxed), super::ambient::colour().map_or("none".to_string(), |c| format!("#{c:06x} ({})", super::ambient::debug()))));
         *p = Probe { since: now, last: p.last, speed: 0.0, dist: (f64::MAX, 0.0), off: (f64::MAX, 0.0) };
     }
 }
@@ -541,7 +541,13 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
 
     // Styles (spec 06): glyph colours, words that move on their own, drift, tilt.
     let animated = cfg.style.animated();
-    let pal = super::hud::palette(cfg, snap);
+    // Colours from the surroundings: the highlight and the flowing palette become the colour of what is around.
+    let around = if cfg.world_ambient { super::ambient::colour() } else { None };
+    let pal = match around {
+        Some(c) => crate::logic::ambient::palette(c),
+        None => super::hud::palette(cfg, snap),
+    };
+    let highlight = around.unwrap_or(cfg.highlight);
     let secs = snap.lyric_time as f64 / 1000.0;
     let tau = std::f64::consts::TAU;
     let sc = line.scale;
@@ -581,7 +587,7 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
         }
         None => 0.0,
     };
-    let (base_rgb, alpha) = (cfg.highlight, 255u8);
+    let (base_rgb, alpha) = (highlight, 255u8);
     let st = cfg.see_through;
     let bg = cfg.world_backdrop && !animated;
     let mut new_word = (w.word, w.word_since);
@@ -598,7 +604,7 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
         let total = row_chars.len().max(1);
         let sung_in_row = (fill_chars - char_base as f32).clamp(0.0, total as f32);
         let colour_of = |j: usize| -> u32 {
-            let (sung_c, unsung_c, _) = crate::logic::style::glyph_colours(cfg.style, &pal, char_base + j, total, secs as f32, cfg.text, cfg.highlight);
+            let (sung_c, unsung_c, _) = crate::logic::style::glyph_colours(cfg.style, &pal, char_base + j, total, secs as f32, cfg.text, highlight);
             let part = (sung_in_row - j as f32).clamp(0.0, 1.0);
             crate::logic::style::lerp(unsung_c, sung_c, part)
         };

@@ -50,7 +50,7 @@ por vez:
 - **Céu**: cada linha no alto, num anel de 20 blocos à sua volta e 14 de altura, à frente, à direita e à esquerda por
   vez, inclinada para olhar para você.
 
-As linhas aparecem através das paredes (**Ver através de paredes**, ligado por padrão). **Posição: HUD** as mostra na
+As linhas aparecem através das paredes (**Ver através de paredes**, ligado por padrão). **Cores do ambiente** (ligado por padrão) as tinge conforme o que está ao seu redor: ardentes perto de fogo ou lava, roxas numa floresta distorcida ou perto de endermen, verdes perto de zumbis ou em áreas verdes; onde nada tem cor, ficam com a cor do estilo. **Posição: HUD** as mostra na
 sua tela.
 
 ## Layouts do HUD

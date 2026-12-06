@@ -54,7 +54,7 @@ Choisis un rendu avec **Style** sur la page Paramètres (onglet Affichage) :
 - **Ciel** : chaque ligne en hauteur sur un cercle de 20 blocs autour de toi et 14 de haut, devant, à droite puis à
   gauche, penchée vers toi.
 
-Les lignes se voient à travers les murs (**Visible à travers les murs**, activé par défaut). **Placement : HUD** les
+Les lignes se voient à travers les murs (**Visible à travers les murs**, activé par défaut). **Couleurs de l'environnement** (activé par défaut) les teinte selon ce qui t'entoure : ardentes près d'un feu ou de la lave, violettes dans une forêt biscornue ou près d'endermen, vertes près de zombies ou dans la verdure ; là où rien n'a de couleur, elles gardent celle du style. **Placement : HUD** les
 affiche plutôt à l'écran.
 
 ## Dispositions de l'ATH
