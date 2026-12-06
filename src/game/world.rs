@@ -190,6 +190,15 @@ fn velocity() -> [f64; 3] {
     GLIDE.lock().unwrap_or_else(|e| e.into_inner()).velocity()
 }
 
+/// Whether the camera entity rides something (a horse, boat, minecart...), read on the client tick.
+static RIDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Client tick: whether the camera entity rides something.
+pub fn riding_tick(host: &dyn ClientHost) {
+    let riding = host.camera_entity().and_then(|e| e.is_passenger(host)).unwrap_or(false);
+    RIDING.store(riding, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// How much of your movement a placed line is carried along by at `speed` (blocks/s, level).
 fn follow_share(speed: f64) -> f64 {
     ((speed - FOLLOW_START) / (FOLLOW_FULL - FOLLOW_START)).clamp(0.0, 1.0)
@@ -202,21 +211,90 @@ fn unit(seed: u64) -> f64 {
 }
 
 /// Ahead: where a new line goes, and its size. `speed` is the level speed (blocks/s).
-fn place_ahead(eye: [f64; 3], yaw: f64, right: bool, (distance, height): (f64, f64), speed: f64, seed: u64) -> ([f64; 3], f64, f64) {
+fn place_ahead(eye: [f64; 3], yaw: f64, (right, seed): (bool, u64), (distance, height): (f64, f64), speed: f64, view: &View) -> ([f64; 3], f64, f64) {
     let base = distance.max(1.0);
     let dist = base + (speed * SPEED_LEAD_S).min(MAX_LEAD);
-    let turn = SIDE_SPREAD * (0.65 + unit(seed) * 0.35);
-    let v = dir(yaw + if right { turn } else { -turn }, 0.0);
     let up = height + (unit(seed ^ 0x5555) * 2.0 - 1.0) * HEIGHT_JITTER;
+    // Never further round than leaves the whole line on screen in a level view (its size grows with the distance, so
+    // checking at the set distance is enough).
+    let rows = (up + LINE_TOP, up + LINE_TOP - view.tall);
+    let turn = view.max_turn(SIDE_SPREAD * (0.65 + unit(seed) * 0.35), view.half_width, base, rows, false);
+    let v = dir(yaw + if right { turn } else { -turn }, 0.0);
     ([eye[0] + v[0] * dist, eye[1] + up, eye[2] + v[2] * dist], up, dist / base)
 }
 
 /// Sky: where a new line goes on the ring, and its size (its distance over the Ahead distance).
-fn place_sky(eye: [f64; 3], yaw: f64, step: usize, distance: f64, seed: u64) -> ([f64; 3], f64) {
-    let turn = [0.0, 1.0, -1.0][step % 3] * SKY_SPREAD + (unit(seed) * 2.0 - 1.0) * SKY_JITTER;
+fn place_sky(eye: [f64; 3], yaw: f64, step: usize, distance: f64, seed: u64, view: &View) -> ([f64; 3], f64) {
+    // Turned no further than leaves the whole line on screen in a level view, then low enough that its top stays
+    // inside that view too (a point off to the side shows higher on screen, so the room shrinks with the turn). The
+    // width is taken at the full height, which is never smaller.
+    let wide_k = SKY_RADIUS.hypot(SKY_HEIGHT) / distance.max(1.0);
+    let wanted = [0.0, 1.0, -1.0][step % 3] * SKY_SPREAD + (unit(seed) * 2.0 - 1.0) * SKY_JITTER;
+    let turn = view.max_turn(wanted, view.half_width * wide_k, SKY_RADIUS, (0.0, 0.0), true);
+    let (ahead, _) = outer_end(turn, view.half_width * wide_k, SKY_RADIUS, true);
+    let height = SKY_HEIGHT.min(ahead * view.tan_v() - LINE_TOP * wide_k - DRIFT_ROOM).max(0.0);
     let v = dir(yaw + turn, 0.0);
-    let at = [eye[0] + v[0] * SKY_RADIUS, eye[1] + SKY_HEIGHT, eye[2] + v[2] * SKY_RADIUS];
-    (at, SKY_RADIUS.hypot(SKY_HEIGHT) / distance.max(1.0))
+    ([eye[0] + v[0] * SKY_RADIUS, eye[1] + height, eye[2] + v[2] * SKY_RADIUS], SKY_RADIUS.hypot(height) / distance.max(1.0))
+}
+
+/// A line's outer end (the one further from the middle of a level view): how far ahead it is and how far out to the
+/// side, in blocks.
+fn outer_end(turn: f64, half_width: f64, dist: f64, faces_eye: bool) -> (f64, f64) {
+    let (sin, cos) = turn.abs().to_radians().sin_cos();
+    if faces_eye { (dist * cos - half_width * sin, dist * sin + half_width * cos) } else { (dist * cos, dist * sin + half_width) }
+}
+
+/// The share of the field of view a new line may use (the rest is margin).
+const SCREEN_SHARE: f64 = 0.9;
+/// A line's top is this far over its spot (blocks, at size 1); the rows hang below.
+const LINE_TOP: f64 = 0.5;
+/// Room left for the slow sway and bob of a drifting line (blocks).
+const DRIFT_ROOM: f64 = 0.3;
+
+/// The view a new line is placed for: half the field of view up and across (degrees), and the line's half width and
+/// height in blocks at the Ahead distance.
+struct View {
+    v_half: f64,
+    h_half: f64,
+    half_width: f64,
+    tall: f64,
+}
+
+impl View {
+    fn of(camera: &crate::sunrise::Camera, half_width: f64, tall: f64) -> View {
+        let v_half = (camera.fov_degrees as f64 / 2.0).clamp(10.0, 80.0);
+        // The projection's x and y scales give the aspect ratio.
+        let (px, py) = (camera.projection[0] as f64, camera.projection[5] as f64);
+        let aspect = if px.abs() > 1e-6 && py.is_finite() { (py / px).abs().clamp(0.5, 4.0) } else { 16.0 / 9.0 };
+        let h_half = (v_half.to_radians().tan() * aspect).atan().to_degrees();
+        View { v_half, h_half, half_width, tall }
+    }
+
+    fn tan_h(&self) -> f64 {
+        (self.h_half * SCREEN_SHARE).to_radians().tan()
+    }
+
+    fn tan_v(&self) -> f64 {
+        (self.v_half * SCREEN_SHARE).to_radians().tan()
+    }
+
+    /// Whether a line `half_width` blocks wide, `dist` blocks out at `turn` degrees off a level view, with its top and
+    /// bottom `rows` blocks over the eye, is all on screen (by where it projects, not by angles). An Ahead line faces
+    /// the screen; a Sky line faces the eye, so its outer end comes nearer and shows further out and higher.
+    fn fits(&self, turn: f64, half_width: f64, dist: f64, (top, bottom): (f64, f64), faces_eye: bool) -> bool {
+        let (ahead, out) = outer_end(turn, half_width, dist, faces_eye);
+        ahead > 0.5 && out / ahead <= self.tan_h() && top.abs().max(bottom.abs()) / ahead <= self.tan_v()
+    }
+
+    /// The turn nearest `wanted` (same side) that leaves the line all on screen; none if even straight ahead is too
+    /// wide.
+    fn max_turn(&self, wanted: f64, half_width: f64, dist: f64, rows: (f64, f64), faces_eye: bool) -> f64 {
+        let mut a = wanted.abs();
+        while a > 0.0 && !self.fits(a, half_width, dist, rows, faces_eye) {
+            a = (a - 0.5).max(0.0);
+        }
+        a.copysign(wanted)
+    }
 }
 
 /// Sky: square-on to the eye, leaning back by the angle it is seen up at. `mid` is the middle of the line.
@@ -328,7 +406,7 @@ fn place_probe(eye: [f64; 3], mid: [f64; 3], yaw: f64, pitch: f64, now: i64) {
         use std::sync::atomic::Ordering::Relaxed;
         let m = &super::meshes::MISSES;
         let (miss, derr, perr) = (m.swap(0, Relaxed), super::meshes::DRAW_ERRORS.swap(0, Relaxed), super::meshes::PREP_ERRORS.load(Relaxed));
-        crate::perf_line(format!("sunnylyrics follow: top speed {:.1} m/s, distance {:.2}..{:.2} m, off view {:.1}..{:.1} deg, mesh misses {miss}, draw errors {derr}, prepare errors {perr}", p.speed, p.dist.0, p.dist.1, p.off.0, p.off.1));
+        crate::perf_line(format!("sunnylyrics follow: top speed {:.1} m/s, distance {:.2}..{:.2} m, off view {:.1}..{:.1} deg, riding {}, mesh misses {miss}, draw errors {derr}, prepare errors {perr}", p.speed, p.dist.0, p.dist.1, p.off.0, p.off.1, RIDING.load(Relaxed)));
         *p = Probe { since: now, last: p.last, speed: 0.0, dist: (f64::MAX, 0.0), off: (f64::MAX, 0.0) };
     }
 }
@@ -382,16 +460,20 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
         {
             let seed = (track.lines[i].time_ms as u64).wrapping_mul(31) ^ snap.epoch;
             let rows = wrap(&track.lines[i].text, text_px);
+            // The widest row's half width in blocks at the set distance (a name tag's font pixel is 0.025 blocks).
+            let widest = rows.iter().map(|r| text_px(r)).fold(0.0f32, f32::max) as f64;
+            let px = 0.025 * TEXT_SCALE * cfg.text_size;
+            let fit = View::of(view.camera, widest / 2.0 * px, rows.len() as f64 * ROW_PX * px);
             let (at, scale, sky) = match cfg.placement {
                 Placement::Sky => {
                     let step = w.sky_step;
                     w.sky_step = (step + 1) % 3;
-                    let (at, k) = place_sky(eye, cam_yaw, step, cfg.world_distance, seed);
+                    let (at, k) = place_sky(eye, cam_yaw, step, cfg.world_distance, seed, &fit);
                     (at, k, true)
                 }
                 Placement::Ahead => {
                     w.right_next = !w.right_next;
-                    let (at, up, k) = place_ahead(eye, cam_yaw, w.right_next, (cfg.world_distance, cfg.world_height), speed, seed);
+                    let (at, up, k) = place_ahead(eye, cam_yaw, (w.right_next, seed), (cfg.world_distance, cfg.world_height), speed, &fit);
                     w.above_eye = up;
                     w.catching = false;
                     (at, k, false)
@@ -410,7 +492,8 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
                 *g += m;
             }
         } else {
-            let k = follow_share(speed);
+            // Riding, the line always comes along (as when moving fast).
+            let k = if RIDING.load(std::sync::atomic::Ordering::Relaxed) { 1.0 } else { follow_share(speed) };
             if let Some(l) = w.line.as_mut() {
                 l.at[0] += moved[0] * k;
                 l.at[2] += moved[2] * k;
@@ -599,6 +682,40 @@ pub fn notes_tick(host: &mut dyn ClientHost, tick: u64, song_secs: f64) {
 mod tests {
     use super::*;
 
+    /// A view wide and tall enough that nothing is held back.
+    fn wide() -> View {
+        View { v_half: 89.0, h_half: 89.0, half_width: 0.0, tall: 0.0 }
+    }
+
+    /// At the default 70° field of view and 16:9, in a level view, every new Ahead and Sky line projects all on
+    /// screen (three rows of the widest text).
+    #[test]
+    fn new_lines_fit_the_screen() {
+        let v_half: f64 = 35.0;
+        let h_half = (v_half.to_radians().tan() * 16.0 / 9.0).atan().to_degrees();
+        let px = 0.025 * TEXT_SCALE;
+        let view = View { v_half, h_half, half_width: 55.0 * px, tall: 3.0 * ROW_PX * px };
+        let (tan_h, tan_v) = (h_half.to_radians().tan(), v_half.to_radians().tan());
+        for seed in 0..50u64 {
+            for right in [true, false] {
+                for height in [-2.0, 2.5, 5.0] {
+                    let (at, up, _) = place_ahead([0.0; 3], 0.0, (right, seed), (15.0, height), 0.0, &view);
+                    let z = at[2];
+                    assert!((at[0].abs() + view.half_width) / z <= tan_h, "{at:?}");
+                    assert!((up + LINE_TOP).abs().max((up + LINE_TOP - view.tall).abs()) / z <= tan_v, "{at:?}");
+                }
+            }
+            for step in 0..3 {
+                let (at, k) = place_sky([0.0; 3], 0.0, step, 15.0, seed, &view);
+                // The outer end of a line facing the eye: out along the ring's tangent.
+                let (flat, hw) = (at[0].hypot(at[2]), view.half_width * k);
+                let (x, z) = (at[0].abs() + hw * at[2] / flat, at[2] - hw * at[0].abs() / flat);
+                assert!(x / z <= tan_h, "{at:?}");
+                assert!((at[1] + (LINE_TOP + DRIFT_ROOM) * k) / z <= tan_v, "{at:?}");
+            }
+        }
+    }
+
     #[test]
     fn wraps_at_the_row_width() {
         let px = |s: &str| s.chars().count() as f32 * 6.0;
@@ -614,7 +731,7 @@ mod tests {
     fn ahead_sits_out_to_the_side() {
         for seed in 0..50u64 {
             for right in [true, false] {
-                let (at, up, k) = place_ahead([0.0; 3], 0.0, right, (15.0, 2.5), 4.0, seed);
+                let (at, up, k) = place_ahead([0.0; 3], 0.0, (right, seed), (15.0, 2.5), 4.0, &wide());
                 let dist = at[0].hypot(at[2]);
                 assert!((dist - 17.0).abs() < 1e-9 && (k - 17.0 / 15.0).abs() < 1e-9, "{dist} {k}");
                 assert!((up - 2.5).abs() <= HEIGHT_JITTER + 1e-9 && (at[1] - up).abs() < 1e-12);
@@ -631,7 +748,7 @@ mod tests {
     fn sky_goes_ahead_right_left() {
         let angs: Vec<f64> = (0..3)
             .map(|s| {
-                let (at, k) = place_sky([0.0; 3], 0.0, s, 15.0, 7);
+                let (at, k) = place_sky([0.0; 3], 0.0, s, 15.0, 7, &wide());
                 assert!((at[0].hypot(at[2]) - SKY_RADIUS).abs() < 1e-9 && at[1] == SKY_HEIGHT);
                 assert!((k - SKY_RADIUS.hypot(SKY_HEIGHT) / 15.0).abs() < 1e-9);
                 (-at[0]).atan2(at[2]).to_degrees()
