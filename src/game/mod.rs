@@ -32,6 +32,29 @@ pub fn set_visible(v: bool) {
     VISIBLE.store(v, Ordering::Relaxed);
 }
 
+static HUD_FADE: Mutex<crate::logic::motion::Fade> = Mutex::new(crate::logic::motion::Fade::new());
+
+/// The HUD's alpha this frame (0..1): eases to 1 when the lyrics show and to 0 when they hide.
+pub fn hud_fade(on: bool, reduce: bool) -> f32 {
+    use crate::logic::motion;
+    let now = crate::platform::frame_ms();
+    HUD_FADE.lock().unwrap_or_else(|e| e.into_inner()).step(now, on, motion::HUD_IN_MS, motion::HUD_OUT_MS, reduce)
+}
+
+static BAR: Mutex<crate::logic::motion::Bar> = Mutex::new(crate::logic::motion::Bar::new());
+static REDUCE: AtomicBool = AtomicBool::new(false);
+
+/// "Reduce motion", as of the last frame (set once a frame by the GUI hook).
+pub fn set_reduce(v: bool) {
+    REDUCE.store(v, Ordering::Relaxed);
+}
+
+/// A progress bar's displayed fraction for the raw `target`: it glides over a seek.
+pub fn bar_progress(epoch: u64, target: f32) -> f32 {
+    let now = crate::platform::frame_ms();
+    BAR.lock().unwrap_or_else(|e| e.into_inner()).step(now, epoch, target, REDUCE.load(Ordering::Relaxed))
+}
+
 /// Wall ms when a song was last seen playing.
 static PLAYING_AT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 /// How long after the music pauses or stops the lyrics hide (the "Hide when paused" setting).

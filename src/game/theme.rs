@@ -20,8 +20,10 @@ pub const TEXT: u32 = 0xFBF1E6;
 pub const TEXT2: u32 = 0xEADCCF;
 pub const MUTED: u32 = 0xD2C1B6;
 
+/// `rgb` at `alpha` (0..1), under the master fade (the HUD and the panel fading in or out).
 pub fn argb(rgb: u32, alpha: f32) -> u32 {
-    ((alpha.clamp(0.0, 1.0) * 255.0).round() as u32) << 24 | (rgb & 0xFF_FFFF)
+    let a = alpha.clamp(0.0, 1.0) * crate::logic::motion::master();
+    ((a * 255.0).round() as u32) << 24 | (rgb & 0xFF_FFFF)
 }
 
 /// A glass card: the Dawn card colour with a 1 px warm hairline and slightly cut corners, at `alpha` (0..1).

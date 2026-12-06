@@ -174,10 +174,16 @@ impl Mod {
         let (cfg, snap) = span("g.snap", || snap(host));
         // The now-playing card shows even with the lyrics hidden.
         span("g.corner", || game::hud::draw_corner(host, event.draw, &cfg, &snap));
-        if !game::visible() || (cfg.hide_paused && game::idle(&snap)) {
+        // The HUD fades in and out (200 / 240 ms) instead of popping; "Reduce motion" snaps.
+        let on = game::visible() && !(cfg.hide_paused && game::idle(&snap));
+        game::set_reduce(cfg.reduce_motion);
+        let a = game::hud_fade(on, cfg.reduce_motion);
+        if a <= 0.0 {
             return;
         }
+        logic::motion::set_master(a);
         span("g.hud", || game::hud::draw(host, event.draw, &cfg, &snap));
+        logic::motion::set_master(1.0);
     }
 
     fn world(host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {
@@ -288,6 +294,14 @@ impl Hooks for Mod {
         }
         // A click on a panel cat says hello.
         if event.button == 0 && game::panel::is_ours(event.screen) && game::cats::click(event.screen.mouse) {
+            return Flow::Cancel;
+        }
+        Flow::Continue
+    }
+
+    /// The mouse wheel scrolls the Settings page when its tab is longer than the window.
+    fn screen_mouse_scrolled_pre(&self, host: &mut dyn ClientHost, event: &mut ScreenMouseScrolledPreEvent<'_>) -> Flow {
+        if game::panel::is_ours(event.screen) && game::panel::scroll(host, event.screen, event.scroll[1]) {
             return Flow::Cancel;
         }
         Flow::Continue
