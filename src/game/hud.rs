@@ -671,10 +671,25 @@ pub fn marquee(d: &mut dyn DrawContext, [x, y, w, h]: [f32; 4], width: f32, sinc
 fn swatch(d: &mut dyn DrawContext, x: f32, y: f32, size: f32, pal: &[u32; 3], alpha: f32) {
     let n = size as i32;
     let (b1, b2) = (2.0 * size / 3.0, 4.0 * size / 3.0);
+    // Opaque: the last band fills the square and the first two are laid over it (a third fewer fills, the same
+    // pixels). Fading: each band only where it shows.
+    let opaque = alpha >= 0.999;
+    if opaque {
+        d.fill([x, y, size, size], argb(pal[2], alpha));
+    }
     for row in 0..n {
         let r = row as f32;
         let cut1 = (b1 - r).clamp(0.0, size);
         let cut2 = (b2 - r).clamp(0.0, size);
+        if opaque {
+            if cut2 > 0.0 {
+                d.fill([x, y + r, cut2, 1.0], argb(pal[1], alpha));
+            }
+            if cut1 > 0.0 {
+                d.fill([x, y + r, cut1, 1.0], argb(pal[0], alpha));
+            }
+            continue;
+        }
         if cut1 > 0.0 {
             d.fill([x, y + r, cut1, 1.0], argb(pal[0], alpha));
         }

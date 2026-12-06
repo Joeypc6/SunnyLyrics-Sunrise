@@ -57,6 +57,13 @@ mod perf {
         *ON.get_or_init(|| std::env::var_os("SUNNYLYRICS_PERF").is_some())
     }
 
+    /// The named parts (`crate::span`) are timed only with `SUNNYLYRICS_SPANS` too: each costs about 0.1 us, which the
+    /// 0.1 ms hook timer would count.
+    pub fn spans_on() -> bool {
+        static SPANS_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        on() && *SPANS_ON.get_or_init(|| std::env::var_os("SUNNYLYRICS_SPANS").is_some())
+    }
+
     /// Run `f`, adding its time to `slot` when timing is on.
     pub fn time<R>(slot: &[AtomicU64; 4], f: impl FnOnce() -> R) -> R {
         if !on() {
@@ -148,7 +155,6 @@ impl Mod {
             return;
         }
         span("g.hud", || game::hud::draw(host, event.draw, &cfg, &snap));
-        game::bench::run(event.draw);
     }
 
     fn world(host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {
@@ -181,7 +187,7 @@ pub(crate) fn perf_probe_widths(width: impl Fn(&str) -> f32) {
 
 /// With `SUNNYLYRICS_PERF`: run `f` and add its time to the named part of the perf log.
 pub(crate) fn span<R>(name: &'static str, f: impl FnOnce() -> R) -> R {
-    if !perf::on() {
+    if !perf::spans_on() {
         return f();
     }
     let t = std::time::Instant::now();

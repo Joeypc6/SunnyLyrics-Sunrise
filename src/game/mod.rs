@@ -3,7 +3,6 @@
 pub mod ambient;
 pub mod font;
 pub mod art;
-pub mod bench;
 pub mod cats;
 pub mod defer;
 pub mod hud;
