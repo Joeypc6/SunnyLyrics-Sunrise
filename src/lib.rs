@@ -163,6 +163,7 @@ mod perf {
 
 impl Mod {
     fn gui(host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
+        platform::begin_frame(false);
         game::defer::begin();
         Self::gui_parts(host, event);
         span("g.flush", || game::defer::end(event.draw));
@@ -180,6 +181,7 @@ impl Mod {
     }
 
     fn world(host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {
+        platform::begin_frame(true);
         span("w.prepare", || game::meshes::prepare(host));
         span("w.sdf_begin", || game::sdf::begin(host));
         game::world::track_camera(event.view);

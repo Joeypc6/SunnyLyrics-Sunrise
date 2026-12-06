@@ -665,7 +665,7 @@ pub fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, cfg: &Cfg, snap: &Sn
     let mut guard = BufGuard::take();
     let Some(idx) = crate::span("h.rows", || rows_cached(&*d, cfg, snap, gw, &mut guard.0)) else { return };
     let rows = &guard.0[..];
-    let now = crate::platform::now_ms();
+    let now = crate::platform::frame_ms();
     let mut anim = ANIM.lock().unwrap_or_else(|e| e.into_inner());
     if anim.epoch != snap.epoch {
         anim.epoch = snap.epoch;
@@ -1141,7 +1141,7 @@ fn draw_card(d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap) {
     let secs = snap.lyric_time as f32 / 1000.0;
     equaliser(d, x + w - 20.0, y + 24.0, 14.0, snap.playing, secs, pal[0], dim);
     if !rows.is_empty() {
-        let now = crate::platform::now_ms();
+        let now = crate::platform::frame_ms();
         let mut anim = ANIM.lock().unwrap_or_else(|e| e.into_inner());
         if anim.epoch != snap.epoch || anim.index != idx {
             anim.epoch = snap.epoch;

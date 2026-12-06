@@ -521,7 +521,7 @@ fn argb(rgb: u32, alpha: u8) -> u32 {
 
 pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg, snap: &Snap, visible: bool) {
     let mut w = WORLD.lock().unwrap_or_else(|e| e.into_inner());
-    let now = crate::platform::now_ms();
+    let now = crate::platform::frame_ms();
     let dt_s = if w.last_frame == 0 { 0.0 } else { (now - w.last_frame).clamp(0, 250) as f64 / 1000.0 };
     w.last_frame = now;
     if w.epoch != snap.epoch {

@@ -105,13 +105,13 @@ pub struct PartyClient {
 struct Engine {
     media: Result<NowPlaying, MediaError>,
     media_fresh: bool,
-    party: Option<PartyClient>,
+    party: Option<Arc<PartyClient>>,
     party_fresh: bool,
     /// Every party on the server, as the server last sent it.
-    parties: Vec<party::PartyInfo>,
-    invite: Option<String>,
+    parties: Arc<Vec<party::PartyInfo>>,
+    invite: Option<Arc<str>>,
     own_synced: bool,
-    song: Option<Song>,
+    song: Option<Arc<Song>>,
     song_since: i64,
     status: Status,
     status_since: i64,
@@ -145,7 +145,7 @@ fn with<R>(f: impl FnOnce(&mut Engine) -> R) -> R {
         media_fresh: false,
         party: None,
         party_fresh: false,
-        parties: Vec::new(),
+        parties: Arc::new(Vec::new()),
         invite: None,
         own_synced: false,
         song: None,
@@ -224,7 +224,7 @@ pub fn tick(cfg: &EngineCfg) {
                     let song = song_of(&np);
                     let changed = e.song.as_ref().is_none_or(|s| s.key != song.key || s.title != song.title);
                     if changed {
-                        e.song = Some(song.clone());
+                        e.song = Some(Arc::new(song.clone()));
                         e.song_since = now;
                         e.clock.reset();
                         e.epoch += 1;
@@ -235,7 +235,7 @@ pub fn tick(cfg: &EngineCfg) {
                         start = Some((e.lookup_gen, song));
                     } else if let Some(s) = &mut e.song {
                         // Same song: the duration may arrive late.
-                        s.duration_ms = np.duration_ms;
+                        Arc::make_mut(s).duration_ms = np.duration_ms;
                     }
                     let mut sample = Sample { position_ms: np.position_ms, sampled_at: np.sampled_at, playing: np.playing, rate: np.rate, duration_ms: np.duration_ms };
                     let timeline = (np.position_ms, np.sampled_at);
@@ -272,7 +272,7 @@ pub fn tick(cfg: &EngineCfg) {
             && tries < 3
             && !e.in_flight
             && now - e.offline_at > 30_000
-            && let Some(s) = e.song.clone()
+            && let Some(s) = e.song.as_deref().cloned()
         {
             e.lookup_gen += 1;
             start = Some((e.lookup_gen, s));
@@ -518,7 +518,7 @@ pub fn reload(cfg: &EngineCfg) {
 
 impl Engine {
     fn relookup(&mut self) -> Option<(u64, Song)> {
-        let s = self.song.clone()?;
+        let s = self.song.as_deref().cloned()?;
         self.lookup_gen += 1;
         self.entry = None;
         self.epoch += 1;
@@ -558,7 +558,7 @@ pub fn lyric_time(position: i64, offset_ms: i64, nudge: i64) -> i64 {
 /// What the display needs this frame.
 #[derive(Clone, Debug)]
 pub struct Snap {
-    pub song: Option<Song>,
+    pub song: Option<Arc<Song>>,
     pub status: Status,
     /// Wall ms the status has held.
     pub status_age: i64,
@@ -573,9 +573,9 @@ pub struct Snap {
     pub epoch: u64,
     pub nudge: i64,
     pub cached: usize,
-    pub party: Option<PartyClient>,
-    pub parties: Vec<party::PartyInfo>,
-    pub invite: Option<String>,
+    pub party: Option<Arc<PartyClient>>,
+    pub parties: Arc<Vec<party::PartyInfo>>,
+    pub invite: Option<Arc<str>>,
     /// A party member whose own player plays the party's song.
     pub own_synced: bool,
     /// Album-art colours of the song being shown (spec 06), if known.
@@ -600,7 +600,7 @@ fn sync_probe(diff: i64) {
 }
 
 pub fn snap(offset_ms: i64) -> Snap {
-    let now = platform::now_ms();
+    let now = platform::frame_ms();
     with(|e| {
         let position = e.clock.position(now);
         let nudge = e.song.as_ref().and_then(|s| e.nudges.get(&s.key)).copied().unwrap_or(0);
@@ -639,7 +639,7 @@ pub fn party_joined(host: String, is_host: bool) {
     with(|e| {
         e.invite = None;
         let (co_host, member_list) = e.party.as_ref().map_or((false, Vec::new()), |p| (p.co_host && !is_host, p.member_list.clone()));
-        e.party = Some(PartyClient { host, is_host, members: 1, co_host, member_list, feed: None });
+        e.party = Some(Arc::new(PartyClient { host, is_host, members: 1, co_host, member_list, feed: None }));
         e.party_fresh = true;
     });
 }
@@ -649,6 +649,7 @@ pub fn party_state(host: String, members: u16, song: SongState) {
     let now = platform::now_ms();
     with(|e| {
         if let Some(p) = &mut e.party {
+            let p = Arc::make_mut(p);
             p.host = host;
             p.members = members;
             if !p.is_host {
@@ -663,6 +664,7 @@ pub fn party_state(host: String, members: u16, song: SongState) {
 pub fn party_role(co_host: bool) {
     with(|e| {
         if let Some(p) = &mut e.party {
+            let p = Arc::make_mut(p);
             p.co_host = co_host;
         }
     });
@@ -672,6 +674,7 @@ pub fn party_role(co_host: bool) {
 pub fn party_members(list: Vec<party::Member>) {
     with(|e| {
         if let Some(p) = &mut e.party {
+            let p = Arc::make_mut(p);
             p.member_list = list;
         }
     });
@@ -689,20 +692,20 @@ pub fn party_ended() {
 pub fn party_invite(host: String) {
     with(|e| {
         if e.party.is_none() {
-            e.invite = Some(host);
+            e.invite = Some(Arc::from(host));
         }
     });
 }
 
 /// The server's list of parties.
 pub fn party_list(list: Vec<party::PartyInfo>) {
-    with(|e| e.parties = list);
+    with(|e| e.parties = Arc::new(list));
 }
 
 /// Leaving a server forgets the party.
 pub fn party_reset() {
     with(|e| {
-        e.parties.clear();
+        e.parties = Arc::new(Vec::new());
         e.party = None;
         e.invite = None;
         e.party_fresh = true;

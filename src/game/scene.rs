@@ -429,7 +429,7 @@ fn in_view(d: [f64; 3], yaw: f32, pitch: f32) -> bool {
 pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg, snap: &Snap, visible: bool) {
     let glow_level = cfg.glow;
     let mut s = scene();
-    let now = crate::platform::now_ms();
+    let now = crate::platform::frame_ms();
     let dt = if s.last_frame == 0 { 0.0 } else { (now - s.last_frame).clamp(0, 250) as f32 };
     s.last_frame = now;
     let eye = view.camera_entity_eye.unwrap_or(view.camera.position);

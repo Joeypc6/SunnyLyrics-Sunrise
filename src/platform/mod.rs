@@ -53,6 +53,29 @@ pub enum MediaError {
     Unsupported(&'static str),
 }
 
+static FRAME_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+static WORLD_READ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A render hook starts: the world hook (first in a frame) reads the clock; the GUI hook of the same frame shares that
+/// reading, and reads it itself when no world hook ran (one clock read a frame, not four).
+pub fn begin_frame(world: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if world {
+        FRAME_MS.store(now_ms(), Relaxed);
+        WORLD_READ.store(true, Relaxed);
+    } else if !WORLD_READ.swap(false, Relaxed) {
+        FRAME_MS.store(now_ms(), Relaxed);
+    }
+}
+
+/// The clock as the frame's hooks read it (`now_ms` before the first hook).
+pub fn frame_ms() -> i64 {
+    match FRAME_MS.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => now_ms(),
+        v => v,
+    }
+}
+
 pub fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
@@ -166,4 +189,22 @@ pub fn control(c: Control) {
         #[cfg(not(windows))]
         unix::control(c);
     });
+}
+
+#[cfg(test)]
+mod frame_clock_tests {
+    use super::*;
+
+    /// The GUI hook after a world hook shares its reading; a GUI hook with no world hook reads afresh.
+    #[test]
+    fn gui_shares_the_world_reading() {
+        begin_frame(true);
+        let a = frame_ms();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        begin_frame(false);
+        assert_eq!(frame_ms(), a);
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        begin_frame(false);
+        assert!(frame_ms() > a);
+    }
 }
