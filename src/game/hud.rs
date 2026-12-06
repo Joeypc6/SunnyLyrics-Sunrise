@@ -48,6 +48,7 @@ static LAID: crate::logic::arabic::Memo<String, Laid> = crate::logic::arabic::Me
 /// The lyric font changed: measure and lay out again.
 pub fn font_changed() {
     LAID.clear();
+    GLYPH_ROWS.clear();
     *CHAR_W.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
@@ -311,6 +312,13 @@ fn track_rows(d: &dyn DrawContext, cfg: &Cfg, snap: &Snap, track: &Track, s: f32
 static CHAR_W: Mutex<Option<std::collections::HashMap<char, f32>>> = Mutex::new(None);
 
 /// Measure every glyph of `text`, remembering them; returns each glyph's width.
+struct GlyphRow {
+    widths: Vec<f32>,
+    chars: Vec<char>,
+    spans: Vec<(usize, usize)>,
+}
+static GLYPH_ROWS: crate::logic::arabic::Memo<String, GlyphRow> = crate::logic::arabic::Memo::new(128);
+
 fn glyph_widths(d: &dyn DrawContext, text: &str) -> Vec<f32> {
     // Never call the game while holding CHAR_W (the world draw reads it too): find the new glyphs, measure them
     // unlocked, then store them.
@@ -530,7 +538,9 @@ fn draw_glyphs(
     anim: &mut Anim,
     row: usize,
 ) {
-    let (widths, chars, spans) = crate::span("gl.prep", || (glyph_widths(&*d, text), text.chars().collect::<Vec<char>>(), style::words(text)));
+    // Per text, once: glyph widths, chars and word spans (no allocation or locks a frame once a line is known).
+    let info = crate::span("gl.prep", || GLYPH_ROWS.get(text, || GlyphRow { widths: glyph_widths(&*d, text), chars: text.chars().collect(), spans: style::words(text) }));
+    let (widths, chars, spans) = (&info.widths, &info.chars, &info.spans);
     let n = chars.len();
     let sung = fill * n as f32;
     let active = style::active_word(&spans, sung);

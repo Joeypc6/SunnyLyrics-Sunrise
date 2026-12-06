@@ -83,21 +83,29 @@ pub fn flush(d: &mut dyn DrawContext) {
     }
     let mut failed: Vec<usize> = Vec::new();
     let drawn = d.draw_gui(&mut |c: &mut dyn GuiCanvas| {
-        for (k, p) in items.iter().enumerate() {
-            let ops = [PoseOp::Translate(p.at[0], p.at[1]), PoseOp::Scale(p.scale, p.scale)];
-            let mut one = |c: &mut dyn GuiCanvas| -> Result<(), GuiDrawError> {
-                c.scope(&ops, None, &mut |c: &mut dyn GuiCanvas| match p.shadow_off {
-                    Some(o) => c.scope(&[PoseOp::Translate(o, o)], None, &mut |c: &mut dyn GuiCanvas| c.draw_text_mesh(p.mesh, p.argb)),
-                    None => c.draw_text_mesh(p.mesh, p.argb),
-                })
+        // Runs of items under one scissor share one scope (a scope with a clip costs the game more than an item).
+        let mut k = 0;
+        while k < items.len() {
+            let clip = items[k].clip;
+            let end = k + items[k..].iter().take_while(|p| p.clip == clip).count();
+            let mut run = |c: &mut dyn GuiCanvas| -> Result<(), GuiDrawError> {
+                for (j, p) in items[k..end].iter().enumerate() {
+                    let ops = [PoseOp::Translate(p.at[0], p.at[1]), PoseOp::Scale(p.scale, p.scale)];
+                    let r = c.scope(&ops, None, &mut |c: &mut dyn GuiCanvas| match p.shadow_off {
+                        Some(o) => c.scope(&[PoseOp::Translate(o, o)], None, &mut |c: &mut dyn GuiCanvas| c.draw_text_mesh(p.mesh, p.argb)),
+                        None => c.draw_text_mesh(p.mesh, p.argb),
+                    });
+                    if r.is_err() {
+                        failed.push(k + j);
+                    }
+                }
+                Ok(())
             };
-            let r = match p.clip {
-                Some(clip) => c.scope(&[], Some(clip), &mut |c: &mut dyn GuiCanvas| one(c)),
-                None => one(c),
+            let _ = match clip {
+                Some(clip) => c.scope(&[], Some(clip), &mut |c: &mut dyn GuiCanvas| run(c)),
+                None => run(c),
             };
-            if r.is_err() {
-                failed.push(k);
-            }
+            k = end;
         }
         Ok(())
     });

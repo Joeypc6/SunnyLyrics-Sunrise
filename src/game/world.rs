@@ -385,12 +385,12 @@ fn mesh_tag_in(d: &mut dyn WorldDrawContext, at: [f64; 3], f: &Facing, scale: f6
         o
     };
     let key = format!("n{}{}{}{}|{text}", centre as u8, see_through as u8, backdrop as u8, ring as u8);
-    let Some(mesh) = super::meshes::get(&key, || super::font::world_text(text), options) else { return false };
+    let Some(mesh) = crate::span("w.get", || super::meshes::get(&key, || super::font::world_text(text), options)) else { return false };
     crate::perf_count(1);
     if ring {
         ring_draw(d, mesh, f.at(at, 0.0, 0.5 * scale), f, scale, argb);
     }
-    if d.draw_text_mesh(mesh, f.at(at, 0.0, 0.5 * scale), f.pose(0.025 * scale as f32), argb).is_ok() {
+    if crate::span("w.host", || d.draw_text_mesh(mesh, f.at(at, 0.0, 0.5 * scale), f.pose(0.025 * scale as f32), argb)).is_ok() {
         return true;
     }
     super::meshes::forget(&key);
@@ -442,7 +442,7 @@ fn glyph_tag_in(d: &mut dyn WorldDrawContext, mesh: Option<crate::sunrise::TextM
     if super::font::styled() {
         ring_draw(d, mesh, f.at(at, 0.0, 0.5 * scale), f, scale, argb);
     }
-    if d.draw_text_mesh(mesh, f.at(at, 0.0, 0.5 * scale), f.pose(0.025 * scale as f32), argb).is_ok() {
+    if crate::span("w.host", || d.draw_text_mesh(mesh, f.at(at, 0.0, 0.5 * scale), f.pose(0.025 * scale as f32), argb)).is_ok() {
         return true;
     }
     super::meshes::forget_glyph(k);
