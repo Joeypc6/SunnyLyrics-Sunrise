@@ -5,6 +5,7 @@ pub mod font;
 pub mod art;
 pub mod bench;
 pub mod cats;
+pub mod defer;
 pub mod hud;
 pub mod meshes;
 pub mod panel;

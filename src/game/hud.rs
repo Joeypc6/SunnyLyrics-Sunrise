@@ -75,6 +75,47 @@ fn laid(d: &dyn DrawContext, text: &str) -> std::sync::Arc<Laid> {
 /// glyph by glyph from the font's own metrics: joined letters touch, marks sit on their letter, the Hindi ि comes
 /// first (2026-11-28 user test: "gaps between letters"). Others go to the font as one string.
 pub fn draw_line(d: &mut dyn DrawContext, text: &str, at: [f32; 2], scale: f32, argb: u32, shadow: bool) {
+    if defer_line(d, text, at, scale, argb, shadow) {
+        if !super::defer::deferring() {
+            super::defer::flush(d);
+        }
+        return;
+    }
+    draw_line_now(d, text, at, scale, argb, shadow);
+}
+
+/// Collect a line drawn from its retained mesh for the hook's one GUI group (`defer`); false when it isn't made yet
+/// or is drawn some other way.
+fn defer_line(d: &mut dyn DrawContext, text: &str, at: [f32; 2], scale: f32, argb: u32, shadow: bool) -> bool {
+    use super::defer::{Fallback, Prim};
+    let l = crate::span("h.laid", || laid(&*d, text));
+    if l.2.is_none() && l.1.is_some() {
+        return false;
+    }
+    let soft = shadow && super::font::styled();
+    let engine_shadow = shadow && !soft;
+    let key = format!("g{}{}", u8::from(engine_shadow), text);
+    let mesh = crate::span("h.mesh_get", || {
+        super::meshes::get(&key, || l.2.clone().unwrap_or_else(|| Text::literal(text)), || {
+            let o = WorldTextOptions::default();
+            if engine_shadow { o.with_shadow() } else { o }
+        })
+    });
+    let Some(mesh) = mesh else { return false };
+    let clip = super::defer::clip();
+    if soft {
+        for (o, k) in SOFT_SHADOW {
+            let dark = (((argb >> 24) as f32 * k) as u32) << 24;
+            super::defer::push(Prim { mesh, at, scale, shadow_off: Some(o), argb: dark, clip, fallback: None });
+        }
+    }
+    super::defer::push(Prim { mesh, at, scale, shadow_off: None, argb, clip, fallback: Some(Fallback::Line { key, shadow }) });
+    crate::perf_count(1);
+    true
+}
+
+/// `draw_line`, drawn at once (not collected).
+pub fn draw_line_now(d: &mut dyn DrawContext, text: &str, at: [f32; 2], scale: f32, argb: u32, shadow: bool) {
     let l = crate::span("h.laid", || laid(&*d, text));
     let ops = [crate::sunrise::PoseOp::Translate(at[0], at[1]), crate::sunrise::PoseOp::Scale(scale, scale)];
     // A smooth font's shadow is drawn by the mod a fraction of a font pixel down and right (the engine's steps a whole
@@ -462,7 +503,7 @@ fn draw_rows(d: &mut dyn DrawContext, cfg: &Cfg, pal: &[u32; 3], rows: &[Row], c
                     let sung_w = (w * f).max(0.0) + 0.5;
                     let clip = if rtl { [x + w - sung_w, y - 1.0, sung_w + 0.5, h + 2.0] } else { [x, y - 1.0, sung_w, h + 2.0] };
                     let (text, scale, colour, shadow) = (row.text.clone(), row.scale, argb(sung, alpha), cfg.shadow);
-                    let _ = d.with_scissor(clip, &mut |d: &mut dyn DrawContext| {
+                    let _ = super::defer::scissored(d, clip, &mut |d: &mut dyn DrawContext| {
                         draw_line(d, &text, [x, ty], scale, colour, shadow);
                     });
                 }
@@ -539,44 +580,37 @@ fn draw_glyphs(
     crate::span("gl.batch", || draw_batch(d, &batch));
 }
 
-/// Draw `(glyph, at, scale, argb, shadow)` items from retained meshes in one GUI group; any without a mesh yet (or
-/// all, if the group is refused) as plain scaled text.
+/// Draw `(glyph, at, scale, argb, shadow)` items from retained meshes (collected for the hook's one GUI group); any
+/// without a mesh yet as plain scaled text.
 fn draw_batch(d: &mut dyn DrawContext, items: &[(char, [f32; 2], f32, u32, bool)]) {
+    use super::defer::{Fallback, Prim};
     use super::meshes::Glyph;
     // A smooth font: the soft shadow as in `draw_line`, not the engine's whole-pixel one.
     let soft = super::font::styled();
     let keys: Vec<(char, Glyph)> = items.iter().map(|(g, _, _, _, shadow)| (*g, if *shadow && !soft { Glyph::GuiShadow } else { Glyph::Gui })).collect();
     let meshes = crate::span("gl.meshes", || super::meshes::glyphs(&keys));
-    let mut failed = vec![false; items.len()];
-    let drawn = crate::span("gl.draw", || d.draw_gui(&mut |c: &mut dyn GuiCanvas| {
-        if soft {
-            for (k, (_, at, scale, colour, shadow)) in items.iter().enumerate() {
-                let Some(mesh) = meshes[k].filter(|_| *shadow) else { continue };
-                for (o, share) in SOFT_SHADOW {
-                    let ops = [crate::sunrise::PoseOp::Translate(at[0], at[1]), crate::sunrise::PoseOp::Scale(*scale, *scale), crate::sunrise::PoseOp::Translate(o, o)];
-                    let dark = (((*colour >> 24) as f32 * share) as u32) << 24;
-                    let _ = c.scope(&ops, None, &mut |c: &mut dyn GuiCanvas| c.draw_text_mesh(mesh, dark));
-                }
+    let clip = super::defer::clip();
+    if soft {
+        for (k, (_, at, scale, colour, shadow)) in items.iter().enumerate() {
+            let Some(mesh) = meshes[k].filter(|_| *shadow) else { continue };
+            for (o, share) in SOFT_SHADOW {
+                let dark = (((*colour >> 24) as f32 * share) as u32) << 24;
+                super::defer::push(Prim { mesh, at: *at, scale: *scale, shadow_off: Some(o), argb: dark, clip, fallback: None });
             }
         }
-        for (k, (_, at, scale, colour, _)) in items.iter().enumerate() {
-            let Some(mesh) = meshes[k] else { continue };
-            let ops = [crate::sunrise::PoseOp::Translate(at[0], at[1]), crate::sunrise::PoseOp::Scale(*scale, *scale)];
-            if c.scope(&ops, None, &mut |c: &mut dyn GuiCanvas| c.draw_text_mesh(mesh, *colour)).is_err() {
-                failed[k] = true;
-            }
-        }
-        Ok(())
-    }));
-    crate::perf_count(items.len() as u64);
+    }
     for (k, (g, at, scale, colour, shadow)) in items.iter().enumerate() {
-        if failed[k] {
-            super::meshes::forget_glyph(keys[k]);
+        match meshes[k] {
+            Some(mesh) => super::defer::push(Prim { mesh, at: *at, scale: *scale, shadow_off: None, argb: *colour, clip, fallback: Some(Fallback::Glyph { key: keys[k], shadow: *shadow }) }),
+            None => {
+                let mut b = [0u8; 4];
+                d.text_scaled(g.encode_utf8(&mut b), *at, *scale, *colour, *shadow);
+            }
         }
-        if meshes[k].is_none() || failed[k] || drawn.is_err() {
-            let mut b = [0u8; 4];
-            d.text_scaled(g.encode_utf8(&mut b), *at, *scale, *colour, *shadow);
-        }
+    }
+    crate::perf_count(items.len() as u64);
+    if !super::defer::deferring() {
+        super::defer::flush(d);
     }
 }
 
@@ -615,7 +649,7 @@ pub fn marquee(d: &mut dyn DrawContext, [x, y, w, h]: [f32; 4], width: f32, sinc
     let round = REST_MS + period / SPEED * 1000.0;
     let t = (since.max(0) as f32) % round;
     let off = ((t - REST_MS).max(0.0) * SPEED / 1000.0).round();
-    let _ = d.with_scissor([x, y, w, h], &mut |d: &mut dyn DrawContext| {
+    let _ = super::defer::scissored(d, [x, y, w, h], &mut |d: &mut dyn DrawContext| {
         draw(d, x - off);
         if off > 0.0 {
             draw(d, x - off + period);
@@ -796,7 +830,7 @@ fn draw_card(d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap) {
         let fade_in = 0.35 + 0.65 * p;
         let top = y + 6.0 + header + 4.0;
         let clip = [x + 1.0, top - 1.0, w - 2.0, body + 2.0];
-        let _ = d.with_scissor(clip, &mut |d: &mut dyn DrawContext| {
+        let _ = super::defer::scissored(d, clip, &mut |d: &mut dyn DrawContext| {
             draw_rows(d, cfg, &pal, &rows, x + w / 2.0, top, fade_in, 1.0, secs, now, &mut anim);
         });
     }
@@ -839,7 +873,7 @@ fn draw_strip(d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap) {
             let sung_w = tw * f + 0.5;
             let clip = if crate::logic::style::rtl(&text) { [tx + tw - sung_w, y, sung_w, h] } else { [tx, y, sung_w, h] };
             let (t2, shadow) = (text.clone(), cfg.shadow);
-            let _ = d.with_scissor(clip, &mut |d: &mut dyn DrawContext| draw_line(d, &t2, [tx, ty], big, argb(accent, dim), shadow));
+            let _ = super::defer::scissored(d, clip, &mut |d: &mut dyn DrawContext| draw_line(d, &t2, [tx, ty], big, argb(accent, dim), shadow));
         }
     }
     if !next.is_empty() {
@@ -888,7 +922,7 @@ fn draw_compact(d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap) {
         let clip = if crate::logic::style::rtl(&text) { [x + 6.0 + tw - pw - sung_w, y, sung_w, h] } else { [x + 6.0 + pw, y, sung_w, h] };
         let colour = argb(if cfg.style.animated() { pal[0] } else { hl(cfg) }, dim);
         let (full2, shadow) = (full.clone(), cfg.shadow);
-        let _ = d.with_scissor(clip, &mut |d: &mut dyn DrawContext| draw_line(d, &full2, [x + 6.0, ty], s, colour, shadow));
+        let _ = super::defer::scissored(d, clip, &mut |d: &mut dyn DrawContext| draw_line(d, &full2, [x + 6.0, ty], s, colour, shadow));
     }
     if let Some(f) = progress(snap) {
         d.fill([x, y + h - 1.0, w * f, 1.0], argb(pal[0], 0.9 * dim));

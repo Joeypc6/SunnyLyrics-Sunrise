@@ -134,6 +134,12 @@ mod perf {
 
 impl Mod {
     fn gui(host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
+        game::defer::begin();
+        Self::gui_parts(host, event);
+        span("g.flush", || game::defer::end(event.draw));
+    }
+
+    fn gui_parts(host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
         span("g.prepare", || game::meshes::prepare(host));
         let (cfg, snap) = span("g.snap", || snap(host));
         // The now-playing card shows even with the lyrics hidden.
