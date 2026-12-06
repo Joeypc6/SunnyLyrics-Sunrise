@@ -553,6 +553,8 @@ fn draw_glyphs(
     }
     let age = (now - anim.word_since) as f32;
     let sung_count = sung.floor() as usize;
+    // Every animated style waves its glyphs (`logic::perf::glyphs_move`), so each glyph keeps its own shadow and glow copy
+    // (a whole-row shadow would not follow the wave).
     // Every glyph draw (glow copies first) goes into one batch drawn from per-glyph retained meshes (the 0.1 ms
     // frame budget: no layout on the per-frame path); a glyph whose mesh isn't made yet is drawn as text.
     let mut batch: Vec<(char, [f32; 2], f32, u32, bool)> = Vec::with_capacity(n * 2);

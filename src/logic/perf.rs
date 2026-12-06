@@ -10,6 +10,13 @@ pub fn row_is_static(style: Style) -> bool {
     !style.animated() && style.wave() == 0.0
 }
 
+/// Whether a glyph of a row of `style` moves on its own this frame (the wave, plus the active word's pop and bounce).
+/// A row whose glyphs do not move could take its soft shadow once from the whole-line mesh; every animated style waves
+/// (`Style::wave`), so for them the per-glyph shadows stay, each following its glyph.
+pub fn glyphs_move(style: Style) -> bool {
+    style.animated() && style.wave() != 0.0
+}
+
 /// Host draws for a row of `glyphs` visible glyphs: one mesh for a static row, one per glyph otherwise.
 pub fn row_draws(is_static: bool, glyphs: usize) -> usize {
     if glyphs == 0 { 0 } else if is_static { 1 } else { glyphs }
@@ -102,6 +109,15 @@ mod tests {
         for s in [Style::Vibrant, Style::Rainbow, Style::Album, Style::Scene] {
             assert!(!row_is_static(s), "{s:?}");
         }
+    }
+
+    /// Every animated style moves its glyphs, so none may share a whole-row shadow (it would not follow the wave).
+    #[test]
+    fn t_perf_7_moving_glyphs_keep_their_shadows() {
+        for s in [Style::Vibrant, Style::Rainbow, Style::Album, Style::Scene] {
+            assert!(glyphs_move(s), "{s:?}");
+        }
+        assert!(!glyphs_move(Style::Classic));
     }
 
     /// Alpha 0 is not sent; visible ones are, and a group of only hidden items makes no host call at all.
