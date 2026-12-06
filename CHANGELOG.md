@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.2
+
+For Sunrise Dev 814d486.
+
+- Spotify party player checked in game: a guest's Spotify plays the host's song at the host's position and follows skips.
+- Spotify party player: if starting the party song fails, it is tried again after a short wait instead of leaving you on your own song.
+- Completeness 93% (PARITY.md).
+
 ## 0.1.1
 
 For Sunrise Dev 814d486. The 0.1.1-alpha.4 build as a full release; song detection from browsers confirmed in game. Completeness 90% (PARITY.md).
