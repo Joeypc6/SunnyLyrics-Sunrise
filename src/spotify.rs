@@ -135,6 +135,9 @@ pub fn open_setup() {
 
 fn say(key: &str, en: &str) {
     let now = platform::now_ms();
+    if crate::perf_on() {
+        crate::perf_line(format!("spotify says: {en}"));
+    }
     with(|s| s.message = Some((key.to_string(), en.to_string(), now)));
 }
 
@@ -287,7 +290,15 @@ fn call(method: &'static str, url: &str, body: Option<String>) -> Result<String,
             },
             Duration::from_secs(8),
         )
-        .map_err(|_| (0u16, None))?;
+        .map_err(|e| {
+            if crate::perf_on() {
+                crate::perf_line(format!("spotify {method} {} failed: {e}", url.split('?').next().unwrap_or("")));
+            }
+            (0u16, None)
+        })?;
+        if crate::perf_on() {
+            crate::perf_line(format!("spotify {method} {} -> {}", url.split('?').next().unwrap_or(""), resp.status));
+        }
         match resp.status {
             200..=299 => return Ok(resp.body),
             401 if attempt == 0 => with(|s| {
@@ -306,6 +317,13 @@ fn failed(code: u16, retry_after: Option<u64>) {
     say(key, en);
     let wait = if code == 429 { retry_after.unwrap_or(10) as i64 * 1000 } else { 5000 };
     with(|s| s.retry_at = platform::now_ms() + wait);
+}
+
+/// Starting the party song failed: say why and try the start again once the wait is over (instead of leaving the
+/// member on their own song for the rest of it).
+fn start_failed(code: u16, retry_after: Option<u64>) {
+    failed(code, retry_after);
+    with(|s| s.started = None);
 }
 
 /// Run `job` on a worker unless one is running.
@@ -366,7 +384,7 @@ pub fn autoplay(party: Option<PartyNow>, own: Option<OwnNow>) {
         spawn(move || {
             let found = match call("GET", &rules::search_url(&title, &artist), None) {
                 Ok(body) => rules::pick_track(&body, duration),
-                Err((code, ra)) => return failed(code, ra),
+                Err((code, ra)) => return start_failed(code, ra),
             };
             let Some(uri) = found else {
                 return say("sunnylyrics.spotify.not_found", "Couldn't find this song on Spotify");
@@ -375,7 +393,7 @@ pub fn autoplay(party: Option<PartyNow>, own: Option<OwnNow>) {
             let pos = platform::now_ms() - start_at + rules::CALL_LEAD_MS;
             match call("PUT", &format!("{}/me/player/play", rules::API), Some(rules::play_body(&uri, pos))) {
                 Ok(_) => with(|s| s.message = None),
-                Err((code, ra)) => failed(code, ra),
+                Err((code, ra)) => start_failed(code, ra),
             }
         });
         return;
