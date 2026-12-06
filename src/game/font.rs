@@ -4,7 +4,7 @@
 //! the retained meshes so they are made again in the new font.
 
 use crate::sunrise::*;
-use std::sync::Mutex;
+
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
 /// The font ids, in the order of `settings::FONT_OPTIONS` (None: the game's default font).
@@ -22,24 +22,22 @@ pub const FONTS: [Option<&str>; 11] = [
     Some("sunnylyrics:space"),
 ];
 
-static NOW: Mutex<(usize, bool)> = Mutex::new((0, false));
+/// The lyric font and bold, packed (font << 1 | bold): read many times a frame, so an atomic, not a lock.
+static NOW: AtomicU32 = AtomicU32::new(0);
 
 /// Set the font and bold (on each client tick); a change clears what was made in the old font.
 pub fn set(font: usize, bold: bool) {
     let font = font.min(FONTS.len() - 1);
-    {
-        let mut g = NOW.lock().unwrap_or_else(|e| e.into_inner());
-        if *g == (font, bold) {
-            return;
-        }
-        *g = (font, bold);
+    if NOW.swap((font as u32) << 1 | u32::from(bold), Ordering::Relaxed) == (font as u32) << 1 | u32::from(bold) {
+        return;
     }
     super::hud::font_changed();
     super::meshes::forget_all();
 }
 
 pub fn now() -> (usize, bool) {
-    *NOW.lock().unwrap_or_else(|e| e.into_inner())
+    let v = NOW.load(Ordering::Relaxed);
+    ((v >> 1) as usize, v & 1 == 1)
 }
 
 /// Whether lyrics draw in anything but the plain default font.

@@ -599,3 +599,49 @@ pub fn reset(h: &mut dyn ClientHost, d: &Def) {
     };
     let _ = h.set_setting(k, v);
 }
+
+/// A plain `Cfg` for tests.
+#[cfg(test)]
+pub fn test_cfg() -> Cfg {
+    Cfg {
+        show: Where::Both,
+        text: 0xFFFFFF,
+        highlight: 0xFFD54A,
+        shadow: true,
+        anchor: Anchor::Top,
+        hud_x: 0.0,
+        hud_y: 0.0,
+        hud_scale: 1.0,
+        bg_opacity: 0.5,
+        prev_next: true,
+        song_title: true,
+        layout: Layout::Ribbon,
+        lines_shown: 3,
+        corner: Corner::TopLeft,
+        corner_always: true,
+        duck_music: false,
+        hide_paused: false,
+        word_offset: 0,
+        follow: false,
+        placement: Placement::Ahead,
+        world_distance: 15.0,
+        world_height: 0.0,
+        world_backdrop: false,
+        see_through: false,
+        world_ambient: false,
+        lyric_colours: 1,
+        cat_pair: [0, 1],
+        music_app: 0,
+        font: 0,
+        bold: false,
+        party_player: PartyPlayer::Off,
+        style: crate::logic::style::Style::Classic,
+        sparkles: false,
+        cat_animations: false,
+        cat_choice: 0,
+        text_size: 1.0,
+        glow: 1,
+        scene_colours: 0,
+        engine: EngineCfg { fetch_online: false, use_local: false, spread_plain: false, offset_ms: 0, lyrics_dir: std::path::PathBuf::new() },
+    }
+}

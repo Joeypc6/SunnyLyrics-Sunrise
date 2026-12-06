@@ -37,10 +37,33 @@ static PLAYING_AT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::
 /// How long after the music pauses or stops the lyrics hide (the "Hide when paused" setting).
 const IDLE_MS: i64 = 5000;
 
+/// What the GUI hook has to draw this frame; decided from the settings and snapshot alone, before any host call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GuiPlan {
+    /// The now-playing card (drawn even with the lyrics hidden).
+    pub corner: bool,
+    /// The lyrics HUD.
+    pub hud: bool,
+}
+
+impl GuiPlan {
+    pub fn any(self) -> bool {
+        self.corner || self.hud
+    }
+}
+
+pub fn gui_plan(cfg: &settings::Cfg, snap: &crate::engine::Snap) -> GuiPlan {
+    let idle = idle(snap);
+    GuiPlan {
+        corner: cfg.corner != settings::Corner::Off && snap.song.is_some(),
+        hud: visible() && !(cfg.hide_paused && idle) && cfg.show != settings::Where::World,
+    }
+}
+
 /// Whether nothing has played for [`IDLE_MS`]: the lyrics and the music notes hide (2026-11-27: they showed with
 /// nothing playing).
 pub fn idle(snap: &crate::engine::Snap) -> bool {
-    let now = crate::platform::now_ms();
+    let now = crate::platform::frame_ms();
     if snap.playing && snap.song.is_some() {
         PLAYING_AT.store(now, Ordering::Relaxed);
         return false;
@@ -228,5 +251,37 @@ pub fn client_tick(host: &mut dyn ClientHost) {
     if clicked(host, "panel") {
         panel::reset_page();
         host.mod_screen_open(MOD_ID);
+    }
+}
+
+#[cfg(test)]
+mod gui_plan_tests {
+    use super::*;
+
+    fn cfg(show: settings::Where, corner: settings::Corner) -> settings::Cfg {
+        let mut c = settings::test_cfg();
+        c.show = show;
+        c.corner = corner;
+        c
+    }
+
+    fn snap(song: bool) -> crate::engine::Snap {
+        crate::engine::test_snap(song)
+    }
+
+    /// World-only lyrics with the card off, or no song for the card: the GUI hook has nothing to draw, so it makes no
+    /// host call (no group, no fill, no text) and never even asks the host for the HUD mode.
+    #[test]
+    fn t_gui_hook_with_hud_off_draws_nothing() {
+        use settings::{Corner, Where};
+        set_visible(true);
+        assert!(!gui_plan(&cfg(Where::World, Corner::Off), &snap(true)).any());
+        assert!(!gui_plan(&cfg(Where::World, Corner::TopLeft), &snap(false)).any());
+        assert!(gui_plan(&cfg(Where::Hud, Corner::Off), &snap(false)).hud);
+        let p = gui_plan(&cfg(Where::World, Corner::TopLeft), &snap(true));
+        assert!(p.corner && !p.hud);
+        set_visible(false);
+        assert!(!gui_plan(&cfg(Where::Both, Corner::Off), &snap(true)).any());
+        set_visible(true);
     }
 }

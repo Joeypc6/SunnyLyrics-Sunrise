@@ -648,11 +648,36 @@ pub fn palette(cfg: &Cfg, snap: &Snap) -> [u32; 3] {
     }
 }
 
-/// Draw the ribbon. `visible` is the toggle key's state.
-pub fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap) {
+/// With `SUNNYLYRICS_PERF`, once: probe the game's glyph widths (`lib::perf_probe_widths`).
+pub fn probe(d: &mut dyn DrawContext) {
     crate::perf_probe_widths(|g| d.text_width(g));
+}
+
+/// Whether the game's HUD is shown (F1 hides it), asked of the host at most once a GUI hook.
+pub struct Gate<'a> {
+    host: &'a dyn ClientHost,
+    shown: Cell<Option<bool>>,
+}
+
+impl<'a> Gate<'a> {
+    pub fn new(host: &'a dyn ClientHost) -> Gate<'a> {
+        Gate { host, shown: Cell::new(None) }
+    }
+
+    pub fn visible(&self) -> bool {
+        self.shown.get().unwrap_or_else(|| {
+            let v = self.host.hud_mode() == HudMode::AllVisible;
+            self.shown.set(Some(v));
+            v
+        })
+    }
+}
+
+/// Draw the ribbon. `visible` is the toggle key's state.
+pub fn draw(_host: &dyn ClientHost, d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap, gate: &Gate) {
+    probe(d);
     // The world labels' glyph widths are measured on the client tick (`measure_host`), not here: nothing per frame.
-    if cfg.show == Where::World || host.hud_mode() != HudMode::AllVisible {
+    if cfg.show == Where::World || !gate.visible() {
         return;
     }
     let [gw, gh] = d.size();
@@ -1011,15 +1036,23 @@ fn swatch(d: &mut dyn DrawContext, x: f32, y: f32, size: f32, pal: &[u32; 3], al
     // Opaque: the last band fills the square and the first two are laid over it (a third fewer fills, the same
     // pixels). Fading: each band only where it shows.
     let opaque = alpha >= 0.999;
+    // Opaque: the rows whose middle band runs the full width (the first rows) are one fill of that band's colour, and
+    // the last band is laid only under the rows after them (same pixels: every later fill is opaque too).
+    let full = if opaque { (0..n).take_while(|&row| (b2 - row as f32).clamp(0.0, size) >= size).count() as i32 } else { 0 };
     if opaque {
-        d.fill([x, y, size, size], argb(pal[2], alpha));
+        if full > 0 {
+            d.fill([x, y, size, full as f32], argb(pal[1], alpha));
+        }
+        if full < n {
+            d.fill([x, y + full as f32, size, size - full as f32], argb(pal[2], alpha));
+        }
     }
     for row in 0..n {
         let r = row as f32;
         let cut1 = (b1 - r).clamp(0.0, size);
         let cut2 = (b2 - r).clamp(0.0, size);
         if opaque {
-            if cut2 > 0.0 {
+            if cut2 > 0.0 && row >= full {
                 d.fill([x, y + r, cut2, 1.0], argb(pal[1], alpha));
             }
             if cut1 > 0.0 {
@@ -1096,9 +1129,9 @@ fn card_text(snap: &Snap, song: &Arc<crate::engine::Song>) -> (Arc<str>, Arc<str
 /// The now-playing card (2026-11-27 feedback): cover, title, artist and time in the top-right or top-left corner.
 /// It slides in when a song starts and out 5 s later, or stays while music plays ("Keep the card shown"). Drawn even
 /// when the lyrics are hidden.
-pub fn draw_corner(host: &dyn ClientHost, d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap) {
+pub fn draw_corner(host: &dyn ClientHost, d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap, gate: &Gate) {
     // Not over the lyrics panel (its cats and the card met in the 2026-11-27 test): the panel shows the song anyway.
-    if cfg.corner == Corner::Off || host.hud_mode() != HudMode::AllVisible || host.mod_screen() == Some(super::settings::MOD_ID) {
+    if cfg.corner == Corner::Off || !gate.visible() || host.mod_screen() == Some(super::settings::MOD_ID) {
         return;
     }
     let Some(song) = &snap.song else { return };
@@ -1518,5 +1551,60 @@ mod tests {
         assert!(Arc::ptr_eq(&a, &b) && made == 1);
         let c = memo_str("some title", 8, 9, || "other".to_string());
         assert_eq!(&*c, "other");
+    }
+
+    /// Records fills so the swatch's pixels can be compared.
+    #[derive(Default)]
+    struct Fills(Vec<([f32; 4], u32)>);
+
+    impl DrawContext for Fills {
+        fn fill(&mut self, rect: [f32; 4], argb: u32) {
+            self.0.push((rect, argb));
+        }
+    }
+
+    /// Paint fills in order on a grid of `scale`x pixels (a pixel is set when its centre is inside the rect).
+    fn paint(fills: &[([f32; 4], u32)], size: usize, scale: f32) -> Vec<u32> {
+        let n = (size as f32 * scale) as usize;
+        let mut g = vec![0u32; n * n];
+        for &(r, c) in fills {
+            for py in 0..n {
+                for px in 0..n {
+                    let (cx, cy) = ((px as f32 + 0.5) / scale, (py as f32 + 0.5) / scale);
+                    if cx >= r[0] && cx < r[0] + r[2] && cy >= r[1] && cy < r[1] + r[3] {
+                        g[py * n + px] = c;
+                    }
+                }
+            }
+        }
+        g
+    }
+
+    /// The opaque swatch with its first rows merged lays down the same pixels as one fill a row (at GUI scales 1 to 4).
+    #[test]
+    fn swatch_merge_keeps_the_pixels() {
+        let pal = [0xFF4FA3, 0xFFD54A, 0x3366CC];
+        for size in [20.0f32, 32.0] {
+            let mut new = Fills::default();
+            swatch(&mut new, 0.0, 0.0, size, &pal, 1.0);
+            // The old drawing: the whole square, then a band per row.
+            let mut old = Fills::default();
+            let (b1, b2) = (2.0 * size / 3.0, 4.0 * size / 3.0);
+            old.0.push(([0.0, 0.0, size, size], argb(pal[2], 1.0)));
+            for row in 0..size as i32 {
+                let r = row as f32;
+                let (cut1, cut2) = ((b1 - r).clamp(0.0, size), (b2 - r).clamp(0.0, size));
+                if cut2 > 0.0 {
+                    old.0.push(([0.0, r, cut2, 1.0], argb(pal[1], 1.0)));
+                }
+                if cut1 > 0.0 {
+                    old.0.push(([0.0, r, cut1, 1.0], argb(pal[0], 1.0)));
+                }
+            }
+            for scale in [1.0f32, 2.0, 3.0, 4.0] {
+                assert_eq!(paint(&new.0, size as usize, scale), paint(&old.0, size as usize, scale), "size {size} scale {scale}");
+            }
+            assert!(new.0.len() < old.0.len());
+        }
     }
 }

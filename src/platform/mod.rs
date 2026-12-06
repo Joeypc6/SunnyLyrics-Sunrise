@@ -58,13 +58,19 @@ static WORLD_READ: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 
 /// A render hook starts: the world hook (first in a frame) reads the clock; the GUI hook of the same frame shares that
 /// reading, and reads it itself when no world hook ran (one clock read a frame, not four).
-pub fn begin_frame(world: bool) {
+///
+/// For the GUI hook it returns whether a world hook ran in this frame (its snapshot and mesh upkeep are then current).
+pub fn begin_frame(world: bool) -> bool {
     use std::sync::atomic::Ordering::Relaxed;
     if world {
         FRAME_MS.store(now_ms(), Relaxed);
         WORLD_READ.store(true, Relaxed);
-    } else if !WORLD_READ.swap(false, Relaxed) {
+        true
+    } else if WORLD_READ.swap(false, Relaxed) {
+        true
+    } else {
         FRAME_MS.store(now_ms(), Relaxed);
+        false
     }
 }
 

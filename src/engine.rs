@@ -798,3 +798,27 @@ mod timing_tests {
         assert_eq!(track.line_at(lyric_time(2950 - RENDER_LEAD_MS, 100, 0)), Some(1));
     }
 }
+
+/// A plain snapshot for tests: nothing playing, with or without a song.
+#[cfg(test)]
+pub fn test_snap(song: bool) -> Snap {
+    Snap {
+        song: song.then(|| Arc::new(Song { title: "t".into(), artist: "a".into(), album: String::new(), duration_ms: 1000, app: String::new(), key: "k".into() })),
+        status: Status::Searching,
+        status_age: 0,
+        song_age: 0,
+        position: 0,
+        lyric_time: 0,
+        word_time: 0,
+        playing: song,
+        epoch: 0,
+        nudge: 0,
+        cached: 0,
+        party: None,
+        parties: Arc::new(Vec::new()),
+        invite: None,
+        own_synced: false,
+        palette: None,
+        art: None,
+    }
+}

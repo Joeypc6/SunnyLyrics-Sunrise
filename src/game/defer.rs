@@ -140,3 +140,31 @@ pub fn flush(d: &mut dyn DrawContext) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Counts host group opens; everything else is unimplemented and would panic if the flush touched it.
+    #[derive(Default)]
+    struct Count {
+        groups: u32,
+    }
+
+    impl DrawContext for Count {
+        fn draw_gui(&mut self, _f: &mut dyn FnMut(&mut dyn GuiCanvas) -> Result<(), GuiDrawError>) -> Result<(), GuiDrawError> {
+            self.groups += 1;
+            Ok(())
+        }
+    }
+
+    /// With nothing collected (the HUD off, no card), a hook makes no host draw call at all.
+    #[test]
+    fn nothing_collected_makes_no_host_call() {
+        let mut d = Count::default();
+        begin();
+        end(&mut d);
+        flush(&mut d);
+        assert_eq!(d.groups, 0);
+    }
+}

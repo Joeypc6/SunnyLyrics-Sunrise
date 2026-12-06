@@ -23,9 +23,20 @@ use crate::sunrise::*;
 #[derive(Default)]
 struct Mod;
 
-fn snap(host: &dyn ClientHost) -> (std::sync::Arc<game::settings::Cfg>, engine::Snap) {
+/// This frame's settings and snapshot: taken once by the first render hook of the frame and shared with the second
+/// (both read the same frame clock, `platform::frame_ms`).
+fn snap(host: &dyn ClientHost) -> (std::sync::Arc<game::settings::Cfg>, std::sync::Arc<engine::Snap>) {
+    static FRAME: std::sync::Mutex<Option<(i64, std::sync::Arc<game::settings::Cfg>, std::sync::Arc<engine::Snap>)>> = std::sync::Mutex::new(None);
+    let at = platform::frame_ms();
+    let mut g = FRAME.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((t, c, s)) = g.as_ref()
+        && *t == at
+    {
+        return (c.clone(), s.clone());
+    }
     let cfg = game::settings::cached(host);
-    let snap = engine::snap(cfg.engine.offset_ms);
+    let snap = std::sync::Arc::new(engine::snap(cfg.engine.offset_ms));
+    *g = Some((at, cfg.clone(), snap.clone()));
     (cfg, snap)
 }
 
@@ -163,21 +174,31 @@ mod perf {
 
 impl Mod {
     fn gui(host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
-        platform::begin_frame(false);
-        game::defer::begin();
-        Self::gui_parts(host, event);
-        span("g.flush", || game::defer::end(event.draw));
+        let world_ran = platform::begin_frame(false);
+        // The world hook of this frame already made the queued meshes and took the snapshot.
+        if !world_ran {
+            span("g.prepare", || game::meshes::prepare(host));
+        }
+        let (cfg, snap) = span("g.snap", || snap(host));
+        let plan = game::gui_plan(&cfg, &snap);
+        if plan.any() {
+            game::defer::begin();
+            Self::gui_parts(host, event, &cfg, &snap, plan);
+            span("g.flush", || game::defer::end(event.draw));
+        } else if perf::on() {
+            game::hud::probe(event.draw);
+        }
     }
 
-    fn gui_parts(host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>) {
-        span("g.prepare", || game::meshes::prepare(host));
-        let (cfg, snap) = span("g.snap", || snap(host));
+    fn gui_parts(host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>, cfg: &game::settings::Cfg, snap: &engine::Snap, plan: game::GuiPlan) {
+        let gate = game::hud::Gate::new(host);
         // The now-playing card shows even with the lyrics hidden.
-        span("g.corner", || game::hud::draw_corner(host, event.draw, &cfg, &snap));
-        if !game::visible() || (cfg.hide_paused && game::idle(&snap)) {
-            return;
+        if plan.corner {
+            span("g.corner", || game::hud::draw_corner(host, event.draw, cfg, snap, &gate));
         }
-        span("g.hud", || game::hud::draw(host, event.draw, &cfg, &snap));
+        if plan.hud {
+            span("g.hud", || game::hud::draw(host, event.draw, cfg, snap, &gate));
+        }
     }
 
     fn world(host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {

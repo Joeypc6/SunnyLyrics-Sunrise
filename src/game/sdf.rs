@@ -91,9 +91,12 @@ fn face(f: usize, c: char) -> Option<(usize, &'static Face)> {
 }
 
 /// Whether the smooth text is on: a font of the mod's chosen (the game's own font is drawn by the game).
+/// `State::created`, readable without the lock (`active` runs many times a frame).
+static CREATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn active() -> bool {
     let (f, _) = super::font::now();
-    f != 0 && chains().get(f).is_some_and(|c| !c.is_empty()) && STATE.lock().unwrap_or_else(|e| e.into_inner()).created
+    f != 0 && CREATED.load(std::sync::atomic::Ordering::Relaxed) && chains().get(f).is_some_and(|c| !c.is_empty())
 }
 
 /// A character's advance in font pixels in the current font (bold adds a pixel, as the game's bold).
@@ -248,6 +251,7 @@ pub fn tick(host: &mut dyn ClientHost) {
             return;
         }
         s.created = true;
+        CREATED.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     let Some(done) = s.done.take() else { return };
     let mut budget = 64;
@@ -310,6 +314,7 @@ pub fn tick(host: &mut dyn ClientHost) {
 pub fn forget() {
     let mut s = STATE.lock().unwrap_or_else(|e| e.into_inner());
     s.created = false;
+    CREATED.store(false, std::sync::atomic::Ordering::Relaxed);
     s.generation += 1;
     s.slots.clear();
     (s.x, s.y, s.shelf) = (SOLID, 0, SOLID);
