@@ -9,6 +9,7 @@
 
 use super::settings::{self, Def, Kind, MOD_ID, PAGES, PartyPlayer};
 use super::{theme, tr};
+use crate::logic::motion;
 use crate::engine::{self, Snap, Source, Status};
 use crate::logic::party::ToServer;
 use crate::platform::{Control, MediaError};
@@ -17,16 +18,28 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 // The launcher's Dawn colours (`theme`): light accent, primary, secondary and muted ink.
-const SUNNY: u32 = 0xFF00_0000 | theme::ACCENT_HI;
-const WHITE: u32 = 0xFF00_0000 | theme::TEXT;
-const GREY: u32 = 0xFF00_0000 | theme::MUTED;
-const DIM: u32 = 0xFF9C_8C84;
+const C_SUNNY: u32 = 0xFF00_0000 | theme::ACCENT_HI;
+const C_WHITE: u32 = 0xFF00_0000 | theme::TEXT;
+const C_GREY: u32 = 0xFF00_0000 | theme::MUTED;
+const C_DIM: u32 = 0xFFB4_A49B;
+// The panel fades in (`motion::master`): its colours go through these.
+fn sunny() -> u32 {
+    motion::fade(C_SUNNY)
+}
+fn white() -> u32 {
+    motion::fade(C_WHITE)
+}
+fn grey() -> u32 {
+    motion::fade(C_GREY)
+}
+fn dim() -> u32 {
+    motion::fade(C_DIM)
+}
 const TITLE_H: f32 = 20.0;
 const BTN_H: f32 = 20.0;
 const GAP: f32 = 4.0;
 const PAD: f32 = 8.0;
 const ROW_H: f32 = 24.0;
-const SET_ROW: f32 = 22.0;
 
 pub fn is_ours(screen: &ScreenView<'_>) -> bool {
     screen.id == "mod" && screen.mod_screen == Some(MOD_ID)
@@ -41,8 +54,8 @@ const PICKER: u8 = 3;
 
 static PAGE: AtomicU8 = AtomicU8::new(MAIN);
 static TAB: AtomicU8 = AtomicU8::new(0);
-/// Which slice of a long settings tab is shown.
-static SLICE: AtomicU8 = AtomicU8::new(0);
+/// The first item (heading or row) of a long settings tab shown: the scroll position.
+static FIRST: AtomicU8 = AtomicU8::new(0);
 /// The host's song search text, kept across remounts.
 static SEARCH: Mutex<String> = Mutex::new(String::new());
 
@@ -178,7 +191,7 @@ fn frame(d: &mut dyn DrawContext, win: Win, title: &str) {
         let title_end = x + PAD + d.text_width("♪ Sunny Lyrics");
         super::cats::on_title_bar(d, win.screen_top, [x, y, w, TITLE_H], title_end);
     }
-    d.text("♪ Sunny Lyrics", [x + PAD, y + 6.0], WHITE, true);
+    d.text("♪ Sunny Lyrics", [x + PAD, y + 6.0], white(), true);
     let tw = d.text_width(title);
     d.text(title, [x + w - PAD - tw, y + 6.0], theme::argb(theme::TEXT2, 1.0), false);
     // The footer's hairline.
@@ -187,7 +200,7 @@ fn frame(d: &mut dyn DrawContext, win: Win, title: &str) {
 
 /// A section heading: small sunny caps with a hairline under it.
 fn heading(d: &mut dyn DrawContext, at: [f32; 2], w: f32, text: &str) {
-    d.text_scaled(&text.to_uppercase(), [at[0], at[1]], 0.75, SUNNY, false);
+    d.text_scaled(&text.to_uppercase(), [at[0], at[1]], 0.75, sunny(), false);
     d.fill([at[0], at[1] + 8.0, w, 1.0], theme::argb(theme::STROKE, 0.2));
 }
 
@@ -237,7 +250,29 @@ pub fn init(host: &dyn ClientHost, screen: &ScreenView<'_>, widgets: &mut dyn Sc
     }
 }
 
+/// The screen's fade-in and when it was last drawn (a gap means it was closed and opened again, not remounted).
+static OPEN: Mutex<(motion::Fade, i64)> = Mutex::new((motion::Fade::new(), 0));
+/// A longer gap than this between two draws is a new opening (a remount takes a frame or two).
+const REOPEN_MS: i64 = 200;
+
+/// The panel's alpha for this frame: 0 -> 1 over [`motion::PANEL_IN_MS`] after it opens.
+fn open_alpha(cfg: &settings::Cfg) -> f32 {
+    let now = crate::platform::now_ms();
+    let mut st = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+    if now - st.1 > REOPEN_MS {
+        st.0.restart(0.0, now);
+    }
+    st.1 = now;
+    st.0.step(now, true, motion::PANEL_IN_MS, motion::PANEL_IN_MS, cfg.reduce_motion)
+}
+
 pub fn draw(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenView<'_>, snap: &Snap, cfg: &settings::Cfg) {
+    motion::set_master(open_alpha(cfg));
+    draw_page(host, d, screen, snap, cfg);
+    motion::set_master(1.0);
+}
+
+fn draw_page(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenView<'_>, snap: &Snap, cfg: &settings::Cfg) {
     match page() {
         PARTIES => draw_parties(host, d, screen, snap, cfg),
         SETTINGS => draw_settings(host, d, screen, snap, cfg),
@@ -326,7 +361,7 @@ fn draw_main(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenView
         Some(song) => {
             let since = snap.song_age;
             let title_w = d.text_width(&song.title);
-            super::hud::marquee(d, [x, t + 11.0, w, 10.0], title_w, since, &mut |d, tx| d.text(&song.title, [tx, t + 12.0], SUNNY, true));
+            super::hud::marquee(d, [x, t + 11.0, w, 10.0], title_w, since, &mut |d, tx| d.text(&song.title, [tx, t + 12.0], sunny(), true));
             let by_line = match (song.artist.is_empty(), song.album.is_empty()) {
                 (false, false) => format!("{} — {}", song.artist, song.album),
                 (false, true) => song.artist.clone(),
@@ -334,21 +369,21 @@ fn draw_main(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenView
                 (true, true) => String::new(),
             };
             let by_w = d.text_width(&by_line);
-            super::hud::marquee(d, [x, t + 22.0, w, 10.0], by_w, since, &mut |d, tx| d.text(&by_line, [tx, t + 23.0], WHITE, true));
+            super::hud::marquee(d, [x, t + 22.0, w, 10.0], by_w, since, &mut |d, tx| d.text(&by_line, [tx, t + 23.0], white(), true));
             let time = if song.duration_ms > 0 { format!("{} / {}", mmss(snap.position), mmss(song.duration_ms)) } else { mmss(snap.position) };
             let time = if snap.playing { time } else { format!("❚❚ {time}") };
             let tw = d.text_width(&time);
-            d.text(&time, [x + w - tw, t + 34.0], GREY, false);
+            d.text(&time, [x + w - tw, t + 34.0], grey(), false);
             let (name, colour) = match &snap.party {
-                Some(p) if !p.is_host => (tr("sunnylyrics.panel.party_from", "Party: %s").replace("%s", &p.host), SUNNY & 0xFF_FFFF),
+                Some(p) if !p.is_host => (tr("sunnylyrics.panel.party_from", "Party: %s").replace("%s", &p.host), sunny() & 0xFF_FFFF),
                 _ => crate::logic::apps::app_label(&song.app),
             };
             d.fill([x, t + 35.0, 5.0, 5.0], 0xFF00_0000 | colour);
-            d.text(&fit(&*d, &name, w - tw - 16.0), [x + 8.0, t + 34.0], GREY, false);
+            d.text(&fit(&*d, &name, w - tw - 16.0), [x + 8.0, t + 34.0], grey(), false);
             d.fill([x, t + 46.0, w, 3.0], theme::argb(0x4E4445, 1.0));
             if song.duration_ms > 0 {
                 let f = (snap.position as f32 / song.duration_ms as f32).clamp(0.0, 1.0);
-                d.fill([x, t + 46.0, w * f, 3.0], SUNNY);
+                d.fill([x, t + 46.0, w * f, 3.0], sunny());
             }
         }
         None => {
@@ -356,14 +391,14 @@ fn draw_main(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenView
                 Status::NoSong(MediaError::Unsupported(why)) => (tr("sunnylyrics.panel.unsupported", "Can't see your music player"), why.to_string()),
                 _ => (tr("sunnylyrics.panel.nothing", "Nothing is playing"), tr("sunnylyrics.panel.nothing_hint", "Play a song in Spotify, Kopuz, a browser or any player.")),
             };
-            d.text(&fit(&*d, &head, w), [x, t + 12.0], WHITE, true);
+            d.text(&fit(&*d, &head, w), [x, t + 12.0], white(), true);
             for (i, line) in wrap2(&*d, &hint, w).iter().enumerate() {
-                d.text(line, [x, t + 24.0 + i as f32 * 10.0], GREY, false);
+                d.text(line, [x, t + 24.0 + i as f32 * 10.0], grey(), false);
             }
         }
     }
     heading(d, [x, t + 80.0], w, &tr("sunnylyrics.panel.lyrics_sync", "Lyrics & sync"));
-    d.text(&fit(&*d, &source_text(snap), w), [x, t + 92.0], WHITE, true);
+    d.text(&fit(&*d, &source_text(snap), w), [x, t + 92.0], white(), true);
     // The timing rows' labels and values.
     let label_w = w - 5.0 * 30.0 - 4.0 * GAP - 6.0;
     let line = tr("sunnylyrics.panel.line_timing", "Line timing");
@@ -378,8 +413,8 @@ fn draw_main(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenView
 }
 
 fn timing_label(d: &mut dyn DrawContext, [x, y]: [f32; 2], w: f32, label: &str, value: &str) {
-    d.text(&fit(&*d, label, w), [x, y + 2.0], WHITE, true);
-    d.text_scaled(value, [x, y + 12.0], 0.75, GREY, false);
+    d.text(&fit(&*d, label, w), [x, y + 2.0], white(), true);
+    d.text_scaled(value, [x, y + 12.0], 0.75, grey(), false);
 }
 
 fn source_text(snap: &Snap) -> String {
@@ -594,7 +629,7 @@ fn draw_parties(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenV
     };
     heading(d, [x, t], w, &count);
     if n == 0 {
-        d.text(&fit(&*d, &tr("sunnylyrics.panel.parties_empty", "Start one below: everyone who joins hears your song."), w), [x, t + 20.0], GREY, false);
+        d.text(&fit(&*d, &tr("sunnylyrics.panel.parties_empty", "Start one below: everyone who joins hears your song."), w), [x, t + 20.0], grey(), false);
     }
     let text_w = w - 56.0 - 8.0;
     for (i, p) in snap.parties.iter().take(rows).enumerate() {
@@ -606,26 +641,26 @@ fn draw_parties(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenV
         // Listeners besides the host (the server counts the host too), as "Your party · n listening" does.
         let others = p.listeners.saturating_sub(1);
         let listening = if others == 1 { tr("sunnylyrics.panel.listening_one", "1 listening") } else { tr("sunnylyrics.panel.listening_n", "%s listening").replace("%s", &others.to_string()) };
-        d.text(&fit(&*d, &format!("{} · {listening}", p.host_name), text_w), [x, ry + 1.0], if mine { SUNNY } else { WHITE }, true);
+        d.text(&fit(&*d, &format!("{} · {listening}", p.host_name), text_w), [x, ry + 1.0], if mine { sunny() } else { white() }, true);
         let song = if p.title.is_empty() {
             tr("sunnylyrics.panel.party_quiet", "Nothing playing")
         } else {
             let pause = if p.playing { "♪ " } else { "❚❚ " };
             if p.artist.is_empty() { format!("{pause}{}", p.title) } else { format!("{pause}{} — {}", p.title, p.artist) }
         };
-        d.text(&fit(&*d, &song, text_w), [x, ry + 11.0], GREY, false);
+        d.text(&fit(&*d, &song, text_w), [x, ry + 11.0], grey(), false);
     }
     if n > rows {
         let more = tr("sunnylyrics.panel.parties_more", "+%s more").replace("%s", &(n - rows).to_string());
         let mw = d.text_width(&more);
-        d.text(&more, [x + w - mw, t], GREY, false);
+        d.text(&more, [x + w - mw, t], grey(), false);
     }
     let shown = n.clamp(1, rows);
     let sy = t + 14.0 + shown as f32 * ROW_H + 4.0;
     let status = |d: &mut dyn DrawContext, y: f32| {
         let msg = crate::kopuz::message().map(|(k, en)| tr(k, en)).or_else(|| crate::spotify::view().message.map(|(k, en)| tr(&k, &en)));
         if let Some(m) = msg {
-            d.text(&fit(&*d, &m, w), [x, y], GREY, false);
+            d.text(&fit(&*d, &m, w), [x, y], grey(), false);
         }
     };
     match &snap.party {
@@ -635,11 +670,11 @@ fn draw_parties(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenV
             for (i, (_, name, co)) in p.member_list.iter().take(member_rows(p)).enumerate() {
                 let ry = sy + 62.0 + 12.0 + i as f32 * ROW_H;
                 let label = if *co { format!("{name} · {}", tr("sunnylyrics.party.co_host", "co-host")) } else { name.clone() };
-                d.text(&fit(&*d, &label, w - 2.0 * 62.0 - 10.0), [x, ry + 6.0], WHITE, true);
+                d.text(&fit(&*d, &label, w - 2.0 * 62.0 - 10.0), [x, ry + 6.0], white(), true);
             }
             if p.member_list.len() > member_rows(p) {
                 let more = tr("sunnylyrics.panel.parties_more", "+%s more").replace("%s", &(p.member_list.len() - member_rows(p)).to_string());
-                d.text(&more, [x, sy + 62.0 + 12.0 + member_rows(p) as f32 * ROW_H], GREY, false);
+                d.text(&more, [x, sy + 62.0 + 12.0 + member_rows(p) as f32 * ROW_H], grey(), false);
             }
         }
         Some(p) if p.co_host => {
@@ -654,7 +689,7 @@ fn draw_parties(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenV
                 PartyPlayer::Kopuz => tr("sunnylyrics.panel.member_kopuz", "Kopuz plays the host's song when it can find it."),
             };
             let msg = crate::kopuz::message().map(|(k, en)| tr(k, en));
-            d.text(&fit(&*d, &msg.unwrap_or(hint), w), [x, sy + 38.0], GREY, false);
+            d.text(&fit(&*d, &msg.unwrap_or(hint), w), [x, sy + 38.0], grey(), false);
         }
         None => {}
     }
@@ -673,35 +708,108 @@ fn settings_room(screen: &ScreenView<'_>) -> f32 {
 
 /// The preview's height on this screen: shown when at least four rows still fit beside it.
 fn preview_h(screen: &ScreenView<'_>) -> f32 {
-    if (settings_room(screen) - PREVIEW_H - 6.0) / SET_ROW >= 4.0 { PREVIEW_H } else { 0.0 }
+    if (settings_room(screen) - PREVIEW_H - 6.0) / motion::ROW_H >= 4.0 { PREVIEW_H } else { 0.0 }
 }
 
-/// Rows the screen fits under the tabs (3..=10).
-fn settings_rows(screen: &ScreenView<'_>) -> usize {
-    let room = settings_room(screen) - if preview_h(screen) > 0.0 { preview_h(screen) + 6.0 } else { 0.0 };
-    ((room / SET_ROW).floor() as usize).clamp(3, 10)
+/// Height of the rows area under the tabs: the room, less the preview.
+fn rows_room(screen: &ScreenView<'_>) -> f32 {
+    (settings_room(screen) - if preview_h(screen) > 0.0 { preview_h(screen) + 6.0 } else { 0.0 }).max(3.0 * motion::ROW_H)
+}
+
+/// One line of a settings tab: a section heading or a setting's row.
+#[derive(Clone, Copy)]
+enum Item {
+    Head((&'static str, &'static str)),
+    Row(&'static Def),
+}
+
+fn is_head(i: &Item) -> bool {
+    matches!(i, Item::Head(_))
+}
+
+/// The lines of `page`: its settings (only those that do something with the others as they are, when `cfg` is given)
+/// under a heading each time the section changes.
+fn items_for(page: settings::Page, cfg: Option<&settings::Cfg>) -> Vec<Item> {
+    let mut v = Vec::new();
+    let mut last = None;
+    for d in settings::DEFS.iter().filter(|d| d.page == page && cfg.is_none_or(|c| settings::applies(c, d.key))) {
+        let sec = settings::section(d.key);
+        if last != Some(sec.0) {
+            v.push(Item::Head(sec));
+            last = Some(sec.0);
+        }
+        v.push(Item::Row(d));
+    }
+    v
+}
+
+fn tab_page() -> settings::Page {
+    PAGES[(TAB.load(Ordering::Relaxed) as usize).min(PAGES.len() - 1)].0
 }
 
 fn tab_defs() -> Vec<&'static Def> {
-    let tab = PAGES[(TAB.load(Ordering::Relaxed) as usize).min(PAGES.len() - 1)].0;
+    let tab = tab_page();
     settings::DEFS.iter().filter(|d| d.page == tab).collect()
 }
 
-/// The defs shown now (this slice of the tab, without the ones that do nothing with the other settings as they are)
-/// and the number of slices.
-fn shown_defs(screen: &ScreenView<'_>, cfg: &settings::Cfg) -> (Vec<&'static Def>, usize, usize) {
-    let all: Vec<&'static Def> = tab_defs().into_iter().filter(|d| settings::applies(cfg, d.key)).collect();
-    let per = settings_rows(screen);
-    let slices = all.len().div_ceil(per).max(1);
-    let slice = (SLICE.load(Ordering::Relaxed) as usize).min(slices - 1);
-    (all.into_iter().skip(slice * per).take(per).collect(), slice, slices)
+/// What the Settings page shows now: this tab's lines from the scroll position, as many as fit.
+struct Lay {
+    items: Vec<Item>,
+    first: usize,
+    n: usize,
+    max_first: usize,
+    room: f32,
+}
+
+impl Lay {
+    /// The shown lines with their top, relative to the rows area.
+    fn visible(&self) -> impl Iterator<Item = (Item, f32)> + '_ {
+        let mut y = 0.0;
+        self.items[self.first..self.first + self.n].iter().map(move |it| {
+            let at = (*it, y);
+            y += motion::item_h(is_head(it));
+            at
+        })
+    }
+    fn scrolls(&self) -> bool {
+        self.max_first > 0
+    }
+}
+
+fn layout(screen: &ScreenView<'_>, cfg: &settings::Cfg) -> Lay {
+    let items = if on_presets() { Vec::new() } else { items_for(tab_page(), Some(cfg)) };
+    let heads: Vec<bool> = items.iter().map(is_head).collect();
+    let room = rows_room(screen);
+    let max_first = motion::max_first(&heads, room);
+    let first = (FIRST.load(Ordering::Relaxed) as usize).min(max_first);
+    let n = motion::fit_count(&heads, first, room);
+    Lay { items, first, n, max_first, room }
+}
+
+/// The mouse wheel over the Settings page: scroll its lines. True when the page took it.
+pub fn scroll(host: &mut dyn ClientHost, screen: &ScreenView<'_>, dy: f64) -> bool {
+    if page() != SETTINGS || on_presets() || dy == 0.0 {
+        return false;
+    }
+    let lay = layout(screen, &settings::cached(&*host));
+    if !lay.scrolls() {
+        return true;
+    }
+    let heads: Vec<bool> = lay.items.iter().map(is_head).collect();
+    let to = motion::scrolled(&heads, lay.room, lay.first, if dy > 0.0 { -1 } else { 1 });
+    if to != lay.first {
+        FIRST.store(to as u8, Ordering::Relaxed);
+        set_drop(None);
+        remount(host);
+    }
+    true
 }
 
 fn settings_win(screen: &ScreenView<'_>) -> Win {
-    let per = settings_rows(screen);
-    let most = PAGES.iter().map(|p| settings::DEFS.iter().filter(|d| d.page == p.0).count()).max().unwrap_or(1).min(per);
+    let most = PAGES.iter().map(|p| motion::total_h(&items_for(p.0, None).iter().map(is_head).collect::<Vec<_>>())).fold(0.0_f32, f32::max);
+    let rows = most.min(rows_room(screen));
     let preview = preview_h(screen);
-    window(screen, 24.0 + most as f32 * SET_ROW + 22.0 + if preview > 0.0 { preview + 6.0 } else { 0.0 })
+    window(screen, 24.0 + rows + 22.0 + if preview > 0.0 { preview + 6.0 } else { 0.0 })
 }
 
 const CTRL_W: f32 = 132.0;
@@ -794,9 +902,9 @@ fn drop_rects(win: Win, field: [f32; 4], n: usize) -> Vec<[f32; 4]> {
     (0..n).map(|i| [right - (cols - i / per) as f32 * (cw + 2.0) + 2.0, y0 + 2.0 + (i % per) as f32 * oh, cw, oh]).collect()
 }
 
-/// The control column's rect for row `i`.
-fn row_field(win: Win, i: usize) -> [f32; 4] {
-    [win.cx() + win.cw() - CTRL_W, win.top() + 26.0 + i as f32 * SET_ROW, CTRL_W, BTN_H]
+/// The control column's rect for a row whose top is `y` below the rows area's top.
+fn row_field(win: Win, y: f32) -> [f32; 4] {
+    [win.cx() + win.cw() - CTRL_W, win.top() + 26.0 + y, CTRL_W, BTN_H]
 }
 
 // ---- Look presets (the Presets tab) ----
@@ -843,7 +951,7 @@ fn draw_look(d: &mut dyn DrawContext, l: &settings::Look, r: [f32; 4], hot: bool
     d.fill(r, theme::argb(0x14161F, 0.92));
     control_base(d, r, hot || current);
     if current {
-        d.fill([r[0] + 1.0, r[1] + 1.0, 2.0, r[3] - 2.0], SUNNY);
+        d.fill([r[0] + 1.0, r[1] + 1.0, 2.0, r[3] - 2.0], sunny());
     }
     let name = tr(l.name.0, l.name.1);
     let font = l.font as usize;
@@ -896,7 +1004,7 @@ fn init_settings(host: &dyn ClientHost, screen: &ScreenView<'_>, widgets: &mut d
         let (_, k, en) = PAGES[i];
         let b = Button::new(r, Text::literal(tr(k, en)), move |_s: &mut ButtonState, h: &mut dyn ClientHost| {
             TAB.store(i as u8, Ordering::Relaxed);
-            SLICE.store(0, Ordering::Relaxed);
+            FIRST.store(0, Ordering::Relaxed);
             set_drop(None);
             remount(h);
         });
@@ -910,15 +1018,16 @@ fn init_settings(host: &dyn ClientHost, screen: &ScreenView<'_>, widgets: &mut d
             }));
         }
     }
-    let (defs, slice, slices) = if on_presets() { (Vec::new(), 0, 1) } else { shown_defs(screen, &settings::cached(host)) };
-    let open = drop_open().and_then(|key| defs.iter().position(|d| d.key == key).map(|i| (i, defs[i])));
+    let lay = layout(screen, &settings::cached(host));
+    let rows: Vec<(&'static Def, f32)> = lay.visible().filter_map(|(it, y)| if let Item::Row(d) = it { Some((d, y)) } else { None }).collect();
+    let open = drop_open().and_then(|key| rows.iter().find(|(d, _)| d.key == key).map(|(d, y)| (*y, *d)));
     if open.is_none() {
         set_drop(None);
     }
     match open {
         // An open list takes the clicks: its options, then (after the footer) anywhere else closes it.
-        Some((i, d)) => {
-            for (k, r) in drop_rects(win, row_field(win, i), choice_count(d)).into_iter().enumerate() {
+        Some((y, d)) => {
+            for (k, r) in drop_rects(win, row_field(win, y), choice_count(d)).into_iter().enumerate() {
                 widgets.add_button(hit(r, move |_s: &mut ButtonState, h: &mut dyn ClientHost| {
                     settings::set_choice(h, d.key, k as u32);
                     settings::refresh(&*h);
@@ -928,8 +1037,8 @@ fn init_settings(host: &dyn ClientHost, screen: &ScreenView<'_>, widgets: &mut d
             }
         }
         None => {
-            for (i, d) in defs.into_iter().enumerate() {
-                let field = row_field(win, i);
+            for (d, ry) in rows {
+                let field = row_field(win, ry);
                 let [cx, y, ..] = field;
                 match d.kind {
                     Kind::Range(..) => {
@@ -990,10 +1099,13 @@ fn init_settings(host: &dyn ClientHost, screen: &ScreenView<'_>, widgets: &mut d
         set_drop(None);
         remount(h);
     }));
-    if slices > 1 {
-        let next = (slice + 1) % slices;
-        widgets.add_button(Button::new(f[2], Text::literal(tr("sunnylyrics.settings.more", "More (%s)").replace("%s", &format!("{}/{}", next + 1, slices))), move |_s: &mut ButtonState, h: &mut dyn ClientHost| {
-            SLICE.store(next as u8, Ordering::Relaxed);
+    if lay.scrolls() {
+        // A page down; at the end it goes back to the top (the mouse wheel scrolls by one line).
+        let at_end = lay.first >= lay.max_first;
+        let next = if at_end { 0 } else { (lay.first + lay.n).min(lay.max_first) };
+        let label = if at_end { tr("sunnylyrics.settings.top", "Top ↑") } else { tr("sunnylyrics.settings.more", "More ↓") };
+        widgets.add_button(Button::new(f[2], Text::literal(label), move |_s: &mut ButtonState, h: &mut dyn ClientHost| {
+            FIRST.store(next as u8, Ordering::Relaxed);
             set_drop(None);
             remount(h);
         }));
@@ -1061,7 +1173,7 @@ fn draw_settings(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &Screen
     let win = settings_win(screen);
     frame(d, win, &tr("sunnylyrics.panel.page_settings", "Settings"));
     let (x, w) = (win.cx(), win.cw());
-    let (defs, _, _) = if on_presets() { (Vec::new(), 0, 1) } else { shown_defs(screen, cfg) };
+    let lay = layout(screen, cfg);
     let open = drop_open();
     if on_presets() {
         let now = settings::look_now(cfg);
@@ -1071,18 +1183,33 @@ fn draw_settings(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &Screen
     }
     let m = screen.mouse;
     let mut hover: Option<&Def> = None;
-    for (i, def) in defs.iter().enumerate() {
-        let field = row_field(win, i);
+    let mut row_no = 0;
+    let rows_top = win.top() + 26.0;
+    for (item, ry) in lay.visible() {
+        let def = match item {
+            Item::Head((k, en)) => {
+                // A section: small sunny caps over a hairline, 4 px under the row above it.
+                heading(d, [x, rows_top + ry + 4.0], w, &tr(k, en));
+                row_no = 0;
+                continue;
+            }
+            Item::Row(def) => def,
+        };
+        let field = row_field(win, ry);
         let [cx, y, ..] = field;
-        if i % 2 == 1 {
-            d.fill([x - 4.0, y - 1.0, w + 8.0, SET_ROW], theme::argb(theme::TEXT, 0.06));
+        if row_no % 2 == 1 {
+            d.fill([x - 4.0, y - 1.0, w + 8.0, motion::ROW_H], theme::argb(theme::TEXT, 0.05));
         }
+        row_no += 1;
         let [mx, my] = m;
-        if open.is_none() && mx >= x && mx < x + w && my >= y - 1.0 && my < y + SET_ROW - 1.0 {
+        if open.is_none() && mx >= x && mx < x + w && my >= y - 1.0 && my < y + motion::ROW_H - 1.0 {
             hover = Some(def);
+            // Hover: the row lights up with an accent bar at its left edge.
+            d.fill([x - 4.0, y - 1.0, w + 8.0, motion::ROW_H], theme::argb(theme::ACCENT_HI, 0.09));
+            d.fill([x - 4.0, y - 1.0, 2.0, motion::ROW_H], sunny());
         }
         let label = tr(def.label.0, def.label.1);
-        d.text(&fit(&*d, &label, w - CTRL_W - 6.0), [x, y + 6.0], WHITE, true);
+        d.text(&fit(&*d, &label, w - CTRL_W - 6.0), [x, y + 6.0], white(), true);
         let hot = open.is_none() && inside(field, m);
         match def.kind {
             Kind::Range(..) => {
@@ -1091,16 +1218,16 @@ fn draw_settings(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &Screen
                     let r = [bx, y, small, BTN_H];
                     let on = open.is_none() && inside(r, m);
                     control_base(d, r, on);
-                    centred(d, label, r, if on { SUNNY } else { WHITE });
+                    centred(d, label, r, if on { sunny() } else { white() });
                 }
                 let v = settings::value_text(host, def);
-                centred(d, &v, [cx + 44.0, y, CTRL_W - 88.0, BTN_H], SUNNY);
+                centred(d, &v, [cx + 44.0, y, CTRL_W - 88.0, BTN_H], sunny());
             }
             Kind::Colour(_) => {
                 control_base(d, field, hot);
                 let c = settings::col(host, def.key);
                 pill(d, [cx + 3.0, y + 3.0, 22.0, BTN_H - 6.0], 0xFF00_0000 | c);
-                centred(d, &tr("sunnylyrics.settings.choose_colour", "Choose…"), [cx + 26.0, y, CTRL_W - 26.0, BTN_H], if hot { SUNNY } else { WHITE });
+                centred(d, &tr("sunnylyrics.settings.choose_colour", "Choose…"), [cx + 26.0, y, CTRL_W - 26.0, BTN_H], if hot { sunny() } else { white() });
             }
             Kind::Toggle(_) => {
                 let on = settings::b(host, def.key);
@@ -1121,7 +1248,7 @@ fn draw_settings(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &Screen
                 d.fill([kx + 2.0, track[1] + 2.0, 6.0, 1.0], theme::argb(0xFFFFFF, 0.6));
                 let v = settings::value_text(host, def);
                 let vw = d.text_width(&v);
-                d.text(&v, [track[0] - 6.0 - vw, y + 6.0], if on { SUNNY } else { GREY }, true);
+                d.text(&v, [track[0] - 6.0 - vw, y + 6.0], if on { sunny() } else { grey() }, true);
             }
             Kind::Choice(opts, _) if segmented(def) => {
                 control_base(d, field, false);
@@ -1142,7 +1269,7 @@ fn draw_settings(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &Screen
                     if k > 0 && k != now && k != now + 1 {
                         d.fill([s[0], s[1] + 4.0, 1.0, s[3] - 8.0], theme::argb(theme::STROKE, 0.25));
                     }
-                    let colour = if k == now { WHITE } else if on { SUNNY } else { GREY };
+                    let colour = if k == now { white() } else if on { sunny() } else { grey() };
                     centred(d, &tr(opts[k].0, opts[k].1), *s, colour);
                 }
             }
@@ -1150,14 +1277,24 @@ fn draw_settings(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &Screen
                 let is_open = open == Some(def.key);
                 control_base(d, field, hot || is_open);
                 let v = settings::value_text(host, def);
-                fit_text(d, &v, [cx + 6.0, y + 6.0], CTRL_W - 24.0, WHITE);
+                fit_text(d, &v, [cx + 6.0, y + 6.0], CTRL_W - 24.0, white());
                 // The arrow, drawn (the font's small triangles read as a dash): down, or up while the list is open.
                 for r in 0..3 {
                     let row = if is_open { 2 - r } else { r };
-                    d.fill([cx + CTRL_W - 12.0 + r as f32, y + 8.0 + row as f32, 5.0 - 2.0 * r as f32, 1.0], SUNNY);
+                    d.fill([cx + CTRL_W - 12.0 + r as f32, y + 8.0 + row as f32, 5.0 - 2.0 * r as f32, 1.0], sunny());
                 }
             }
         }
+    }
+    // The scrollbar: a thin track in the window's right padding, with a thumb while the tab scrolls.
+    if lay.scrolls() {
+        let heads: Vec<bool> = lay.items.iter().map(is_head).collect();
+        let track = [rows_top - 1.0, lay.room];
+        let tx = x + w + 2.0;
+        d.fill([tx, track[0], 3.0, track[1]], theme::argb(0x1F1A1C, 0.6));
+        let (ty, th) = motion::thumb(&heads, lay.room, lay.first, track);
+        let on = inside([tx - 2.0, track[0], 7.0, track[1]], m);
+        d.fill([tx, ty, 3.0, th], if on { sunny() } else { theme::argb(theme::ACCENT_HI, 0.65) });
     }
     // The preview: the lyrics as these settings show them (the World tab shows world lyrics).
     let ph = preview_h(screen);
@@ -1169,13 +1306,17 @@ fn draw_settings(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &Screen
         let tag = tr("sunnylyrics.settings.preview", "Preview");
         let tw = d.text_width(&tag) * 0.75;
         d.fill([r[0], r[1], tw + 6.0, 9.0], theme::argb(0x1F1A1C, 0.6));
-        d.text_scaled(&tag, [r[0] + 3.0, r[1] + 1.5], 0.75, SUNNY, false);
+        d.text_scaled(&tag, [r[0] + 3.0, r[1] + 1.5], 0.75, sunny(), false);
     }
     // An open list, over the rows below it.
-    if let Some((i, def)) = open.and_then(|key| defs.iter().position(|d| d.key == key).map(|i| (i, defs[i])))
+    let open_row = open.and_then(|key| lay.visible().find_map(|(it, y)| match it {
+        Item::Row(d) if d.key == key => Some((y, d)),
+        _ => None,
+    }));
+    if let Some((oy, def)) = open_row
         && let Kind::Choice(opts, _) = def.kind
     {
-        let rects = drop_rects(win, row_field(win, i), opts.len());
+        let rects = drop_rects(win, row_field(win, oy), opts.len());
         let (l, t) = (rects.iter().map(|r| r[0]).fold(f32::MAX, f32::min), rects.iter().map(|r| r[1]).fold(f32::MAX, f32::min));
         let (r, b) = (rects.iter().map(|r| r[0] + r[2]).fold(0.0, f32::max), rects.iter().map(|r| r[1] + r[3]).fold(0.0, f32::max));
         let panel = [l - 2.0, t - 2.0, r - l + 4.0, b - t + 4.0];
@@ -1186,16 +1327,16 @@ fn draw_settings(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &Screen
         for (k, r) in rects.iter().enumerate() {
             let on = inside(*r, m);
             if k == now {
-                d.fill([r[0], r[1], 2.0, r[3]], SUNNY);
+                d.fill([r[0], r[1], 2.0, r[3]], sunny());
                 d.fill([r[0] + 2.0, r[1], r[2] - 2.0, r[3]], theme::argb(theme::ACCENT, 0.35));
             } else if on {
                 d.fill(*r, theme::argb(theme::TEXT, 0.1));
             }
-            let colour = if k == now || on { SUNNY } else { WHITE };
+            let colour = if k == now || on { sunny() } else { white() };
             let ty = r[1] + ((r[3] - 8.0) / 2.0).floor().max(0.0);
             fit_text(d, &tr(opts[k].0, opts[k].1), [r[0] + 6.0, ty], r[2] - 18.0, colour);
             if k == now {
-                d.text("✓", [r[0] + r[2] - 10.0, ty], SUNNY, false);
+                d.text("✓", [r[0] + r[2] - 10.0, ty], sunny(), false);
             }
         }
     }
@@ -1209,7 +1350,7 @@ fn draw_settings(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &Screen
     let lines = wrap_n(&*d, &hint, w / 0.75, 3);
     let (hy, step) = if lines.len() > 2 { (win.foot() - 26.0, 7.0) } else { (win.foot() - 24.0, 8.0) };
     for (i, line) in lines.iter().enumerate() {
-        d.text_scaled(line, [x, hy + i as f32 * step], 0.75, if hover.is_some() { GREY } else { DIM }, false);
+        d.text_scaled(line, [x, hy + i as f32 * step], 0.75, if hover.is_some() { grey() } else { dim() }, false);
     }
 }
 
@@ -1340,7 +1481,7 @@ fn draw_picker(d: &mut dyn DrawContext, screen: &ScreenView<'_>) {
     d.fill(l.preview, 0xFF00_0000 | rgb);
     // The colour's hex code under the field (the field itself is for typing one).
     let code = format!("#{rgb:06X}");
-    d.text(&code, [l.field[0] + 2.0, l.field[1] + BTN_H + 4.0], WHITE, false);
+    d.text(&code, [l.field[0] + 2.0, l.field[1] + BTN_H + 4.0], white(), false);
     let sample = "♪ La la";
     let tw = d.text_width(sample);
     let dark = crate::logic::style::to_hsv(rgb).2 > 0.6;
@@ -1350,7 +1491,7 @@ fn draw_picker(d: &mut dyn DrawContext, screen: &ScreenView<'_>) {
         d.fill(*r, theme::argb(theme::STROKE, 0.5));
         d.fill([r[0] + 1.0, r[1] + 1.0, r[2] - 2.0, r[3] - 2.0], 0xFF00_0000 | c);
     }
-    d.text_scaled(&tr("sunnylyrics.picker.hint", "Click or drag on the square and the bar, pick a preset, or type a hex code."), [x, t + 136.0], 0.75, GREY, false);
+    d.text_scaled(&tr("sunnylyrics.picker.hint", "Click or drag on the square and the bar, pick a preset, or type a hex code."), [x, t + 136.0], 0.75, grey(), false);
 }
 
 /// A click or drag on the picker (screen mouse hooks). True when it was ours.

@@ -12,6 +12,7 @@ pub mod kopuz;
 pub mod local;
 pub mod lrc;
 pub mod lrclib;
+pub mod motion;
 pub mod names;
 pub mod party;
 pub mod perf;

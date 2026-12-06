@@ -33,7 +33,8 @@ struct Anim {
 static ANIM: Mutex<Anim> = Mutex::new(Anim { word: None, word_since: 0, epoch: u64::MAX, index: None, changed_at: 0, slide: false, width: 0.0 });
 
 fn argb(rgb: u32, alpha: f32) -> u32 {
-    ((alpha.clamp(0.0, 1.0) * 255.0).round() as u32) << 24 | (rgb & 0xFF_FFFF)
+    // Under the HUD's master fade (`logic::motion`); 1.0 except while the HUD fades in or out.
+    ((alpha.clamp(0.0, 1.0) * crate::logic::motion::master() * 255.0).round() as u32) << 24 | (rgb & 0xFF_FFFF)
 }
 
 /// A lyric line's width (unscaled): Arabic-script lines are laid out by the mod (`logic::arabic`), the rest by the font.
@@ -703,7 +704,7 @@ pub fn draw(_host: &dyn ClientHost, d: &mut dyn DrawContext, cfg: &Cfg, snap: &S
         anim.changed_at = now;
     }
     let since_change = (now - anim.changed_at) as f32;
-    let p = ease_out(since_change / SLIDE_MS);
+    let p = if cfg.reduce_motion { 1.0 } else { ease_out(since_change / SLIDE_MS) };
     let s = cfg.hud_scale;
     let animated = cfg.style.animated();
     let slide = if anim.slide { (1.0 - p) * line_h() * s } else { 0.0 };
@@ -1084,7 +1085,8 @@ fn equaliser(d: &mut dyn DrawContext, x: f32, bottom: f32, h: f32, playing: bool
 
 fn progress(snap: &Snap) -> Option<f32> {
     let dur = snap.song.as_ref()?.duration_ms;
-    (dur > 0).then(|| (snap.position as f32 / dur as f32).clamp(0.0, 1.0))
+    // Eased over a seek (`logic::motion::Bar`); the same value for every bar drawn in a frame.
+    (dur > 0).then(|| super::bar_progress(snap.epoch, (snap.position as f32 / dur as f32).clamp(0.0, 1.0)))
 }
 
 fn card_palette(cfg: &Cfg, snap: &Snap) -> [u32; 3] {
@@ -1244,7 +1246,7 @@ fn draw_card(d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap) {
             anim.index = idx;
             anim.changed_at = now;
         }
-        let p = ease_out((now - anim.changed_at) as f32 / SLIDE_MS);
+        let p = if cfg.reduce_motion { 1.0 } else { ease_out((now - anim.changed_at) as f32 / SLIDE_MS) };
         let fade_in = 0.35 + 0.65 * p;
         let top = y + 6.0 + header + 4.0;
         let clip = [x + 1.0, top - 1.0, w - 2.0, body + 2.0];

@@ -180,24 +180,31 @@ impl Mod {
             span("g.prepare", || game::meshes::prepare(host));
         }
         let (cfg, snap) = span("g.snap", || snap(host));
-        let plan = game::gui_plan(&cfg, &snap);
+        // The fade steps every frame, even with nothing to draw, so a fade-out keeps drawing until it reaches 0.
+        let on = game::visible() && !(cfg.hide_paused && game::idle(&snap));
+        game::set_reduce(cfg.reduce_motion);
+        let fade = game::hud_fade(on, cfg.reduce_motion);
+        let plan = game::gui_plan(&cfg, &snap, fade);
         if plan.any() {
             game::defer::begin();
-            Self::gui_parts(host, event, &cfg, &snap, plan);
+            Self::gui_parts(host, event, &cfg, &snap, plan, fade);
             span("g.flush", || game::defer::end(event.draw));
         } else if perf::on() {
             game::hud::probe(event.draw);
         }
     }
 
-    fn gui_parts(host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>, cfg: &game::settings::Cfg, snap: &engine::Snap, plan: game::GuiPlan) {
+    fn gui_parts(host: &dyn ClientHost, event: &mut RenderGuiPostEvent<'_>, cfg: &game::settings::Cfg, snap: &engine::Snap, plan: game::GuiPlan, fade: f32) {
         let gate = game::hud::Gate::new(host);
         // The now-playing card shows even with the lyrics hidden.
         if plan.corner {
             span("g.corner", || game::hud::draw_corner(host, event.draw, cfg, snap, &gate));
         }
         if plan.hud {
+            // The HUD fades in and out (200 / 240 ms) instead of popping; the master alpha scales its colours.
+            logic::motion::set_master(fade);
             span("g.hud", || game::hud::draw(host, event.draw, cfg, snap, &gate));
+            logic::motion::set_master(1.0);
         }
     }
 
@@ -309,6 +316,14 @@ impl Hooks for Mod {
         }
         // A click on a panel cat says hello.
         if event.button == 0 && game::panel::is_ours(event.screen) && game::cats::click(event.screen.mouse) {
+            return Flow::Cancel;
+        }
+        Flow::Continue
+    }
+
+    /// The mouse wheel scrolls the Settings page when its tab is longer than the window.
+    fn screen_mouse_scrolled_pre(&self, host: &mut dyn ClientHost, event: &mut ScreenMouseScrolledPreEvent<'_>) -> Flow {
+        if game::panel::is_ours(event.screen) && game::panel::scroll(host, event.screen, event.scroll[1]) {
             return Flow::Cancel;
         }
         Flow::Continue

@@ -32,6 +32,29 @@ pub fn set_visible(v: bool) {
     VISIBLE.store(v, Ordering::Relaxed);
 }
 
+static HUD_FADE: Mutex<crate::logic::motion::Fade> = Mutex::new(crate::logic::motion::Fade::new());
+
+/// The HUD's alpha this frame (0..1): eases to 1 when the lyrics show and to 0 when they hide.
+pub fn hud_fade(on: bool, reduce: bool) -> f32 {
+    use crate::logic::motion;
+    let now = crate::platform::frame_ms();
+    HUD_FADE.lock().unwrap_or_else(|e| e.into_inner()).step(now, on, motion::HUD_IN_MS, motion::HUD_OUT_MS, reduce)
+}
+
+static BAR: Mutex<crate::logic::motion::Bar> = Mutex::new(crate::logic::motion::Bar::new());
+static REDUCE: AtomicBool = AtomicBool::new(false);
+
+/// "Reduce motion", as of the last frame (set once a frame by the GUI hook).
+pub fn set_reduce(v: bool) {
+    REDUCE.store(v, Ordering::Relaxed);
+}
+
+/// A progress bar's displayed fraction for the raw `target`: it glides over a seek.
+pub fn bar_progress(epoch: u64, target: f32) -> f32 {
+    let now = crate::platform::frame_ms();
+    BAR.lock().unwrap_or_else(|e| e.into_inner()).step(now, epoch, target, REDUCE.load(Ordering::Relaxed))
+}
+
 /// Wall ms when a song was last seen playing.
 static PLAYING_AT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 /// How long after the music pauses or stops the lyrics hide (the "Hide when paused" setting).
@@ -52,11 +75,10 @@ impl GuiPlan {
     }
 }
 
-pub fn gui_plan(cfg: &settings::Cfg, snap: &crate::engine::Snap) -> GuiPlan {
-    let idle = idle(snap);
+pub fn gui_plan(cfg: &settings::Cfg, snap: &crate::engine::Snap, fade: f32) -> GuiPlan {
     GuiPlan {
         corner: cfg.corner != settings::Corner::Off && snap.song.is_some(),
-        hud: visible() && !(cfg.hide_paused && idle) && cfg.show != settings::Where::World,
+        hud: fade > 0.0 && cfg.show != settings::Where::World,
     }
 }
 
@@ -274,14 +296,14 @@ mod gui_plan_tests {
     #[test]
     fn t_gui_hook_with_hud_off_draws_nothing() {
         use settings::{Corner, Where};
-        set_visible(true);
-        assert!(!gui_plan(&cfg(Where::World, Corner::Off), &snap(true)).any());
-        assert!(!gui_plan(&cfg(Where::World, Corner::TopLeft), &snap(false)).any());
-        assert!(gui_plan(&cfg(Where::Hud, Corner::Off), &snap(false)).hud);
-        let p = gui_plan(&cfg(Where::World, Corner::TopLeft), &snap(true));
+        assert!(!gui_plan(&cfg(Where::World, Corner::Off), &snap(true), 1.0).any());
+        assert!(!gui_plan(&cfg(Where::World, Corner::TopLeft), &snap(false), 1.0).any());
+        assert!(gui_plan(&cfg(Where::Hud, Corner::Off), &snap(false), 1.0).hud);
+        let p = gui_plan(&cfg(Where::World, Corner::TopLeft), &snap(true), 1.0);
         assert!(p.corner && !p.hud);
-        set_visible(false);
-        assert!(!gui_plan(&cfg(Where::Both, Corner::Off), &snap(true)).any());
+        // Fully faded out: nothing; mid fade-out (alpha above 0): the HUD still draws.
+        assert!(!gui_plan(&cfg(Where::Both, Corner::Off), &snap(true), 0.0).any());
+        assert!(gui_plan(&cfg(Where::Both, Corner::Off), &snap(true), 0.3).hud);
         set_visible(true);
     }
 }

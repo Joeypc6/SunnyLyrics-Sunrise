@@ -114,6 +114,8 @@ pub struct Cfg {
     pub glow: u32,
     /// Scene line colours: 0 a new bright one each line, 1 the highlight colour, 2 album colours.
     pub scene_colours: u32,
+    /// Fades and slides snap instead of easing (off by default).
+    pub reduce_motion: bool,
     pub engine: EngineCfg,
 }
 
@@ -230,6 +232,7 @@ pub const DEFS: &[Def] = &[
     Def { key: "corner_always", label: ("sunnylyrics.setting.corner_always", "Keep the card shown"), kind: Toggle(true), page: Display, tip: Some(("sunnylyrics.setting.corner_always.tooltip", "Shows the now-playing card for as long as a song is playing.")) },
     Def { key: "duck_music", label: ("sunnylyrics.setting.duck_music", "Quiet Minecraft's music"), kind: Toggle(true), page: Display, tip: Some(("sunnylyrics.setting.duck_music.tooltip", "Fades the game's own music out while your song plays, and back in after.")) },
     Def { key: "hide_paused", label: ("sunnylyrics.setting.hide_paused", "Hide when paused"), kind: Toggle(true), page: Display, tip: Some(("sunnylyrics.setting.hide_paused.tooltip", "Hides the lyrics 5 seconds after your music pauses or stops.")) },
+    Def { key: "reduce_motion", label: ("sunnylyrics.setting.reduce_motion", "Reduce motion"), kind: Toggle(false), page: Display, tip: Some(("sunnylyrics.setting.reduce_motion.tooltip", "Turns off the fades and slides: lines, the HUD and the settings screen change at once.")) },
     Def { key: "hud_layout", label: ("sunnylyrics.setting.hud_layout", "HUD layout"), kind: Choice(&[("sunnylyrics.option.ribbon", "Ribbon"), ("sunnylyrics.option.card", "Card"), ("sunnylyrics.option.compact", "Compact"), ("sunnylyrics.option.floating", "Floating"), ("sunnylyrics.option.strip", "Karaoke strip")], 0), page: Hud, tip: Some(("sunnylyrics.setting.hud_layout.tooltip", "Ribbon: lines on a soft panel. Card: a dark glass card with the song and a progress bar. Compact: one line. Floating: text only. Karaoke strip: a wide band with the line big and the next one below.")) },
     Def { key: "lines_shown", label: ("sunnylyrics.setting.lines_shown", "Lines shown"), kind: Choice(&[("sunnylyrics.option.lines_1", "1"), ("sunnylyrics.option.lines_3", "3"), ("sunnylyrics.option.lines_5", "5")], 1), page: Hud, tip: None },
     Def { key: "hud_position", label: ("sunnylyrics.setting.hud_position", "Position"), kind: Choice(&[("sunnylyrics.option.top", "Top"), ("sunnylyrics.option.hotbar", "Above the hotbar"), ("sunnylyrics.option.left", "Left"), ("sunnylyrics.option.right", "Right")], 1), page: Hud, tip: None },
@@ -259,6 +262,25 @@ pub const DEFS: &[Def] = &[
     Def { key: "plain", label: ("sunnylyrics.setting.plain", "Plain lyrics"), kind: Choice(&[("sunnylyrics.option.spread", "Spread over the song"), ("sunnylyrics.option.hide", "Don't show")], 0), page: Sync, tip: None },
     Def { key: "party_player", label: ("sunnylyrics.setting.party_player", "Party player"), kind: Choice(&[("sunnylyrics.option.player_off", "Off"), ("sunnylyrics.option.player_spotify", "Spotify"), ("sunnylyrics.option.player_kopuz", "Kopuz")], 0), page: Party, tip: Some(("sunnylyrics.setting.party_player.tooltip", "In a listening party, plays the party's song on your own Spotify (Premium and your own app id) or in Kopuz, at the host's position.")) },
 ];
+
+/// The Settings page's section heading a setting sits under: (lang key, English). The page shows a heading whenever
+/// this changes between neighbouring rows.
+pub fn section(key: &str) -> (&'static str, &'static str) {
+    match key {
+        "show" | "style" | "scene_colours" | "lyric_colours" | "text_colour" | "highlight_colour" | "font" | "bold" | "shadow" => ("sunnylyrics.section.lyrics", "Lyrics"),
+        "corner" | "corner_always" | "duck_music" | "hide_paused" | "reduce_motion" => ("sunnylyrics.section.behaviour", "Behaviour"),
+        "cat_animations" | "cat_choice" | "cat_left" | "cat_right" => ("sunnylyrics.section.cats", "Panel cats"),
+        "hud_layout" | "lines_shown" => ("sunnylyrics.section.layout", "Layout"),
+        "hud_position" | "hud_scale" | "bg_opacity" | "hud_x" | "hud_y" => ("sunnylyrics.section.position", "Position and size"),
+        "prev_next" | "song_title" => ("sunnylyrics.section.details", "Details"),
+        "world_placement" | "world_distance" | "world_height" => ("sunnylyrics.section.placement", "Placement"),
+        "text_size" | "glow" | "sparkles" | "world_backdrop" | "see_through" => ("sunnylyrics.section.appearance", "Appearance"),
+        "offset" | "word_offset" => ("sunnylyrics.section.timing", "Timing"),
+        "music_app" | "fetch_online" | "use_local" | "plain" => ("sunnylyrics.section.source", "Music and lyrics source"),
+        "party_player" => ("sunnylyrics.section.party", "Listening party"),
+        _ => ("sunnylyrics.section.other", "Other"),
+    }
+}
 
 pub fn def(key: &str) -> Option<&'static Def> {
     DEFS.iter().find(|d| d.key == key)
@@ -418,6 +440,7 @@ pub fn read(h: &dyn ClientHost) -> Cfg {
         text_size: f(h, "text_size"),
         glow: c(h, "glow").min(2),
         scene_colours: c(h, "scene_colours").min(2),
+        reduce_motion: b(h, "reduce_motion"),
         engine: EngineCfg {
             fetch_online: b(h, "fetch_online"),
             use_local: b(h, "use_local"),
