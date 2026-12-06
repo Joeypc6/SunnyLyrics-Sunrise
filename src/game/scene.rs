@@ -101,6 +101,7 @@ fn rnd(seed: u64, k: u32) -> f64 {
 fn styled(text: &str, rgb: u32) -> Text {
     let mut st = crate::sunrise::TextStyle::default();
     st.color = Some(format!("#{:06X}", rgb & 0xFF_FFFF));
+    super::font::apply(&mut st);
     Text::literal(text).with_style(st)
 }
 

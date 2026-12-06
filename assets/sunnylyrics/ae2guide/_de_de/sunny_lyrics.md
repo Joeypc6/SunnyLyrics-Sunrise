@@ -15,6 +15,8 @@ erscheint. Sunny Lyrics findet ihn von selbst. Eine Anmeldung ist nicht nötig.
 - **macOS:** Spotify und Apple Music werden erkannt. Beim ersten Mal fragt macOS, ob Minecraft sie steuern darf; erlaube es
   (Systemeinstellungen > Datenschutz & Sicherheit > Automation). Andere Player werden auf macOS nicht erkannt.
 
+Spielen mehrere Apps gleichzeitig, wählt **Musik-App** (Tab Sync), welcher gefolgt wird: Spotify, Kopuz oder dein Browser. Dann wird nur deren Lied gezeigt, und nichts, solange sie nicht spielt. **Erkennen** (Standard) folgt dem Lied, das dein System als aktuell meldet.
+
 ## Woher die Songtexte kommen
 
 1. **Kopuz-Songtexte,** wenn der Song in Kopuz läuft.
@@ -40,6 +42,10 @@ Wähle einen Look mit **Stil** auf der Seite Einstellungen (Tab Anzeige):
 - **Albumfarben**: Farben aus dem Cover des Songs (Windows).
 - **Klassisch** (Standard): einfache Farben, keine Bewegung. Am schonendsten für die Bildrate: die anderen Stile und Songtexte in der Welt zeichnen in jedem Bild mehr Text.
 
+**Schriftart** (Tab Anzeige) legt die Schrift der Liedtexte fest, im HUD und in der Welt: die des Spiels, Neon, Neon-Schreibschrift, Arcade, Terminal, Pixel, Schild, Retro, Handschrift, Marker oder Weltraum; **Fett** macht sie dicker. Die Vorschau unten auf der Einstellungsseite zeigt deine Liedtexte so, wie sie aussehen werden. Die zwei Katzen auf dem Fenster sind jedes Mal ein neues Paar (**Katzen: Zufällige Katzen**), oder du wählst sie mit **Katzen wählen**.
+
+Der Tab **Vorlagen** hat fertige Looks (Schlicht, Neon, MUSIK, Regenbogenwelle, Karaoke, Sonnenuntergang, RETRO, Mitternacht, Verträumt, POSTER): ein Klick setzt Stil, Schrift und Farben auf einmal; jede Kachel zeigt ihren Look.
+
 ### Wo die Zeilen stehen
 
 **Platzierung** (Tab Welt oder der Platzierungs-Knopf im `;`-Fenster) legt fest, wo die Zeilen in der Welt stehen,
@@ -51,7 +57,7 @@ immer eine Zeile auf einmal:
 - **Himmel**: jede Zeile hoch oben auf einem Ring, 20 Blöcke um dich und 14 hoch, abwechselnd vorne, rechts und links,
   zu dir herab geneigt.
 
-Die Zeilen sind durch Wände zu sehen (**Durch Wände sehen**, standardmäßig an). **Farben der Umgebung** (standardmäßig an) färbt sie nach dem, was um dich ist: feurig an Feuer oder Lava, lila im Wirrwald oder bei Endermen, grün bei Zombies oder im Grünen; wo nichts Farbe hat, bleibt die Farbe des Stils. **Platzierung: HUD** zeigt sie
+Die Zeilen sind durch Wände zu sehen (**Durch Wände sehen**, standardmäßig an). **Liedtextfarben** (Tab Anzeige, für Klassisch und für Szene mit deiner Hervorhebungsfarbe): **Aus der Umgebung** (Standard) färbt die Liedtexte nach dem, was um dich ist, im HUD und in der Welt: feurig an Feuer oder Lava, lila im Wirrwald oder bei Endermen, grün bei Zombies oder in grüner Landschaft; wo nichts in der Nähe eine Farbe hat, behalten sie deine Hervorhebungsfarbe. **Feste Farben** nimmt die Text- und Hervorhebungsfarbe, die du wählst. Einstellungen, die bei deiner übrigen Wahl nichts ändern, sind ausgeblendet. **Platzierung: HUD** zeigt sie
 stattdessen auf dem Bildschirm.
 
 ## HUD-Layouts

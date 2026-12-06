@@ -15,6 +15,8 @@ Sunny Lyrics o encontra sozinho. Não é preciso fazer login.
 - **macOS:** o Spotify e o Apple Music são detectados. Na primeira vez, o macOS pergunta se o Minecraft pode controlá-los;
   permita (Ajustes do Sistema > Privacidade e Segurança > Automação). Outros players não são detectados no macOS.
 
+Se vários apps tocam ao mesmo tempo, **App de música** (aba Sincronia) escolhe qual seguir: Spotify, Kopuz ou o navegador. Aí só a música dele aparece, e nada enquanto ele não toca. **Detectar** (padrão) segue a música que o sistema diz estar tocando.
+
 ## De onde vêm as letras
 
 1. **As letras do Kopuz,** quando a música toca no Kopuz.
@@ -39,6 +41,10 @@ Escolha um visual com **Estilo** na página Configurações (aba Exibição):
 - **Cores do álbum**: cores tiradas da capa da música (Windows).
 - **Clássico** (padrão): cores simples, sem movimento. É o mais leve para o FPS: os outros estilos e a letra no mundo desenham mais texto a cada quadro.
 
+**Fonte** (aba Exibição) define a fonte da letra, no HUD e no mundo: a do jogo, Neon, Neon cursiva, Arcade, Terminal, Pixel, Letreiro, Retrô, Manuscrita, Marcador ou Espacial; **Negrito** a engrossa. A prévia no fim da página de configurações mostra sua letra como ela vai ficar. Os dois gatos do painel mudam a cada vez (**Gatos: Gatos aleatórios**), ou escolha-os com **Escolher meus gatos**.
+
+A aba **Estilos** tem looks prontos (Limpo, Neon, MÚSICA, Onda arco-íris, Karaokê, Pôr do sol, RETRÔ, Meia-noite, Sonhador, PÔSTER): um clique define estilo, fonte e cores de uma vez; cada bloco aparece no seu look.
+
 ### Onde ficam as linhas
 
 **Posicionamento** (aba Mundo, ou o botão de posição do painel `;`) define onde ficam as linhas no mundo, uma linha
@@ -50,7 +56,7 @@ por vez:
 - **Céu**: cada linha no alto, num anel de 20 blocos à sua volta e 14 de altura, à frente, à direita e à esquerda por
   vez, inclinada para olhar para você.
 
-As linhas aparecem através das paredes (**Ver através de paredes**, ligado por padrão). **Cores do ambiente** (ligado por padrão) as tinge conforme o que está ao seu redor: ardentes perto de fogo ou lava, roxas numa floresta distorcida ou perto de endermen, verdes perto de zumbis ou em áreas verdes; onde nada tem cor, ficam com a cor do estilo. **Posição: HUD** as mostra na
+As linhas aparecem através das paredes (**Ver através de paredes**, ligado por padrão). **Cores da letra** (aba Exibição, para Clássico e para Cena com sua cor de destaque): **Do ambiente** (padrão) tinge a letra conforme o que está ao seu redor, no HUD e no mundo: flamejante perto de fogo ou lava, roxa numa floresta distorcida ou perto de endermen, verde perto de zumbis ou em áreas verdes; onde nada tem cor, ela mantém sua cor de destaque. **Cores fixas** usa as cores de texto e destaque que você escolher. Configurações que não mudam nada com suas outras escolhas ficam ocultas. **Posição: HUD** as mostra na
 sua tela.
 
 ## Layouts do HUD

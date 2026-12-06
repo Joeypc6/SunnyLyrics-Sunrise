@@ -45,6 +45,17 @@ fn pick_session(manager: &Manager) -> Option<windows::Media::Control::GlobalSyst
         let sessions = manager.GetSessions().ok()?;
         return sessions.into_iter().find(|s| s.SourceAppUserModelId().is_ok_and(|id| id.to_string_lossy().to_ascii_lowercase().contains(&needle)));
     }
+    // A preferred app ("Music app"): its session, whichever Windows calls current; none when it isn't open.
+    let pref = super::music_app();
+    if pref != 0 {
+        let sessions = manager.GetSessions().ok()?;
+        let mine: Vec<_> = sessions.into_iter().filter(|s| s.SourceAppUserModelId().is_ok_and(|id| crate::logic::apps::app_matches(pref, &id.to_string_lossy()))).collect();
+        // Of several (two browser windows), the one playing.
+        let playing = |s: &windows::Media::Control::GlobalSystemMediaTransportControlsSession| {
+            s.GetPlaybackInfo().and_then(|i| i.PlaybackStatus()).is_ok_and(|st| st == windows::Media::Control::GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing)
+        };
+        return mine.iter().find(|s| playing(s)).or(mine.first()).cloned();
+    }
     manager.GetCurrentSession().ok()
 }
 

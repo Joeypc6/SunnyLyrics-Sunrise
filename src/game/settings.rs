@@ -92,6 +92,15 @@ pub struct Cfg {
     pub see_through: bool,
     /// World lyrics take their colour from the surroundings (fire, biome, mobs, the ground).
     pub world_ambient: bool,
+    /// 0: lyric colours from the surroundings, 1: the fixed colours (for the styles that use them).
+    pub lyric_colours: u32,
+    /// The picked cats (coat indexes) when not random.
+    pub cat_pair: [usize; 2],
+    /// 0 detect, 1 Spotify, 2 Kopuz, 3 a browser: the only app lyrics follow.
+    pub music_app: u8,
+    /// Lyric font (index into `font::FONTS`) and bold.
+    pub font: usize,
+    pub bold: bool,
     pub party_player: PartyPlayer,
     pub style: crate::logic::style::Style,
     pub sparkles: bool,
@@ -132,14 +141,17 @@ pub struct Def {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Display,
+    /// Look presets: tiles, no settings rows.
+    Presets,
     Hud,
     World,
     Sync,
     Party,
 }
 
-pub const PAGES: [(Page, &str, &str); 5] = [
+pub const PAGES: [(Page, &str, &str); 6] = [
     (Page::Display, "sunnylyrics.tab.display", "Display"),
+    (Page::Presets, "sunnylyrics.tab.presets", "Presets"),
     (Page::Hud, "sunnylyrics.tab.hud", "HUD"),
     (Page::World, "sunnylyrics.tab.world", "World"),
     (Page::Sync, "sunnylyrics.tab.sync", "Sync"),
@@ -152,12 +164,67 @@ pub const COLOURS: [u32; 10] = [0xFFFFFF, 0xFFD54A, 0xFF8A3D, 0xFF5C8A, 0xE070FF
 use Kind::*;
 use Page::*;
 
+/// The lyric fonts (`font::FONTS` has their ids, in the same order).
+pub const FONT_OPTIONS: &[(&str, &str)] = &[
+    ("sunnylyrics.font.default", "Minecraft"),
+    ("sunnylyrics.font.neon", "Neon"),
+    ("sunnylyrics.font.neon_script", "Neon script"),
+    ("sunnylyrics.font.arcade", "Arcade"),
+    ("sunnylyrics.font.terminal", "Terminal"),
+    ("sunnylyrics.font.pixel", "Pixel"),
+    ("sunnylyrics.font.sign", "Sign"),
+    ("sunnylyrics.font.retro", "Retro"),
+    ("sunnylyrics.font.handwritten", "Handwritten"),
+    ("sunnylyrics.font.marker", "Marker"),
+    ("sunnylyrics.font.space", "Space"),
+];
+
+/// The fourteen cat coats, in `cat_anim.bin`'s order.
+pub const COAT_OPTIONS: &[(&str, &str)] = &[
+    ("sunnylyrics.coat.tabby", "Tabby"),
+    ("sunnylyrics.coat.siamese", "Siamese"),
+    ("sunnylyrics.coat.ragdoll", "Ragdoll"),
+    ("sunnylyrics.coat.black", "Black cat"),
+    ("sunnylyrics.coat.tuxedo", "Tuxedo"),
+    ("sunnylyrics.coat.calico", "Calico"),
+    ("sunnylyrics.coat.ginger", "Ginger"),
+    ("sunnylyrics.coat.british", "British Shorthair"),
+    ("sunnylyrics.coat.odd_eyed", "Odd-eyed white"),
+    ("sunnylyrics.coat.maine_coon", "Maine Coon"),
+    ("sunnylyrics.coat.sphynx", "Sphynx"),
+    ("sunnylyrics.coat.snowshoe", "Snowshoe"),
+    ("sunnylyrics.coat.persian", "Persian"),
+    ("sunnylyrics.coat.norwegian", "Norwegian Forest"),
+];
+
+/// Whether a setting does anything with the others as they are; the Settings page hides those that don't.
+pub fn applies(cfg: &Cfg, key: &str) -> bool {
+    match key {
+        "scene_colours" => cfg.style == crate::logic::style::Style::Scene,
+        "lyric_colours" => uses_fixed_colours(cfg),
+        "text_colour" | "highlight_colour" => uses_fixed_colours(cfg) && cfg.lyric_colours == 1,
+        "world_backdrop" => cfg.style == crate::logic::style::Style::Classic,
+        "corner_always" => cfg.corner != Corner::Off,
+        "cat_left" | "cat_right" => cfg.cat_choice == 1,
+        _ => true,
+    }
+}
+
+/// The styles that draw in the text and highlight colours: Classic, and Scene with "Highlight colour".
+pub fn uses_fixed_colours(cfg: &Cfg) -> bool {
+    use crate::logic::style::Style;
+    cfg.style == Style::Classic || (cfg.style == Style::Scene && cfg.scene_colours == 1)
+}
+
 pub const DEFS: &[Def] = &[
     Def { key: "show", label: ("sunnylyrics.setting.show", "Show lyrics"), kind: Choice(&[("sunnylyrics.option.hud", "On the HUD"), ("sunnylyrics.option.world", "In the world"), ("sunnylyrics.option.both", "Both")], 1), page: Display, tip: Some(("sunnylyrics.setting.show.tooltip", "Finds your song through the system media controls on Windows, and with playerctl on Linux.")) },
     Def { key: "style", label: ("sunnylyrics.setting.style", "Style"), kind: Choice(&[("sunnylyrics.option.classic", "Classic"), ("sunnylyrics.option.vibrant", "Vibrant"), ("sunnylyrics.option.rainbow", "Rainbow"), ("sunnylyrics.option.album", "Album colours"), ("sunnylyrics.option.scene", "Scene")], 0), page: Display, tip: Some(("sunnylyrics.setting.style.tooltip", "Scene: lines appear around you in the world. Classic: plain colours. Vibrant: flowing colours and bouncing words. Rainbow: every letter its own colour. Album colours: from the cover art.")) },
     Def { key: "scene_colours", label: ("sunnylyrics.setting.scene_colours", "Scene colours"), kind: Choice(&[("sunnylyrics.option.scene_mix", "A new colour each line"), ("sunnylyrics.option.scene_highlight", "Highlight colour"), ("sunnylyrics.option.scene_album", "Album colours")], 0), page: Display, tip: Some(("sunnylyrics.setting.scene_colours.tooltip", "The Scene style's line colours.")) },
+    Def { key: "lyric_colours", label: ("sunnylyrics.setting.lyric_colours", "Lyric colours"), kind: Choice(&[("sunnylyrics.option.colours_around", "From the surroundings"), ("sunnylyrics.option.colours_fixed", "Fixed colours")], 0), page: Display, tip: Some(("sunnylyrics.setting.lyric_colours.tooltip", "From the surroundings: the lyrics take on the colours around you (fiery by a fire, purple in a warped forest, green by zombies). Fixed colours: the text and highlight colours below.")) },
     Def { key: "text_colour", label: ("sunnylyrics.setting.text_colour", "Text colour"), kind: Colour(0xFFFFFF), page: Display, tip: None },
     Def { key: "highlight_colour", label: ("sunnylyrics.setting.highlight_colour", "Highlight colour"), kind: Colour(0xFFD54A), page: Display, tip: None },
+    Def { key: "font", label: ("sunnylyrics.setting.font", "Font"), kind: Choice(FONT_OPTIONS, 0), page: Display, tip: Some(("sunnylyrics.setting.font.tooltip", "The lyrics' font, on the HUD and in the world.")) },
+    Def { key: "bold", label: ("sunnylyrics.setting.bold", "Bold"), kind: Toggle(false), page: Display, tip: None },
     Def { key: "shadow", label: ("sunnylyrics.setting.shadow", "Text shadow"), kind: Toggle(true), page: Display, tip: None },
     Def { key: "corner", label: ("sunnylyrics.setting.corner", "Now-playing card"), kind: Choice(&[("sunnylyrics.option.corner_off", "Off"), ("sunnylyrics.option.corner_right", "Top right"), ("sunnylyrics.option.corner_left", "Top left")], 2), page: Display, tip: Some(("sunnylyrics.setting.corner.tooltip", "A card with the cover, the song and the time, for 5 seconds when a song starts (or always, below).")) },
     Def { key: "corner_always", label: ("sunnylyrics.setting.corner_always", "Keep the card shown"), kind: Toggle(true), page: Display, tip: Some(("sunnylyrics.setting.corner_always.tooltip", "Shows the now-playing card for as long as a song is playing.")) },
@@ -179,12 +246,14 @@ pub const DEFS: &[Def] = &[
     Def { key: "glow", label: ("sunnylyrics.setting.glow", "Glow"), kind: Choice(&[("sunnylyrics.option.glow_off", "Off"), ("sunnylyrics.option.glow_soft", "Soft"), ("sunnylyrics.option.glow_strong", "Strong")], 1), page: World, tip: None },
     Def { key: "sparkles", label: ("sunnylyrics.setting.sparkles", "Sparkles"), kind: Toggle(true), page: World, tip: None },
     Def { key: "cat_animations", label: ("sunnylyrics.setting.cat_animations", "Cat animations"), kind: Toggle(true), page: Display, tip: Some(("sunnylyrics.setting.cat_animations.tooltip", "The two cats on the lyrics panel blink, stretch, doze and now and then walk to a new spot. Click one to say hello.")) },
-    Def { key: "cat_choice", label: ("sunnylyrics.setting.cat_choice", "Cats"), kind: Choice(&[("sunnylyrics.option.cats_random", "Random cats"), ("sunnylyrics.option.cats_fixed", "Tabby and Siamese")], 0), page: Display, tip: Some(("sunnylyrics.setting.cat_choice.tooltip", "Random cats: a new pair of cats each time you open the panel, from fourteen coats. Tabby and Siamese: always the Sunrise launcher's two.")) },
+    Def { key: "cat_choice", label: ("sunnylyrics.setting.cat_choice", "Cats"), kind: Choice(&[("sunnylyrics.option.cats_random", "Random cats"), ("sunnylyrics.option.cats_pick", "Choose my cats")], 0), page: Display, tip: Some(("sunnylyrics.setting.cat_choice.tooltip", "Random cats: a new pair of cats each time you open the panel, from fourteen coats. Choose my cats: pick the left and the right cat.")) },
+    Def { key: "cat_left", label: ("sunnylyrics.setting.cat_left", "Left cat"), kind: Choice(COAT_OPTIONS, 0), page: Display, tip: None },
+    Def { key: "cat_right", label: ("sunnylyrics.setting.cat_right", "Right cat"), kind: Choice(COAT_OPTIONS, 1), page: Display, tip: None },
     Def { key: "world_backdrop", label: ("sunnylyrics.setting.world_backdrop", "Backdrop (Classic)"), kind: Toggle(false), page: World, tip: None },
     Def { key: "see_through", label: ("sunnylyrics.setting.see_through", "See through walls"), kind: Toggle(true), page: World, tip: None },
-    Def { key: "world_ambient", label: ("sunnylyrics.setting.world_ambient", "Colours from the surroundings"), kind: Toggle(true), page: World, tip: Some(("sunnylyrics.setting.world_ambient.tooltip", "Lyrics in the world take on the colours around you: fiery by a fire or lava, purple in a warped forest or near endermen, green near zombies or in green country.")) },
     Def { key: "offset", label: ("sunnylyrics.setting.offset", "Line timing"), kind: Range(-5000.0, 5000.0, 10.0, 0.0, " ms"), page: Sync, tip: Some(("sunnylyrics.setting.offset.tooltip", "Positive values show each line earlier. Applies to every song.")) },
     Def { key: "word_offset", label: ("sunnylyrics.setting.word_offset", "Word timing"), kind: Range(-1000.0, 1000.0, 10.0, 0.0, " ms"), page: Sync, tip: Some(("sunnylyrics.setting.word_offset.tooltip", "Moves only the word-by-word fill and reveal. Positive values light each word earlier.")) },
+    Def { key: "music_app", label: ("sunnylyrics.setting.music_app", "Music app"), kind: Choice(&[("sunnylyrics.option.app_detect", "Detect"), ("sunnylyrics.option.app_spotify", "Spotify"), ("sunnylyrics.option.app_kopuz", "Kopuz"), ("sunnylyrics.option.app_browser", "Browser")], 0), page: Sync, tip: Some(("sunnylyrics.setting.music_app.tooltip", "Detect: the song your system says is playing. Spotify, Kopuz or Browser: only that app's song, even when others play too; nothing when it isn't playing.")) },
     Def { key: "fetch_online", label: ("sunnylyrics.setting.fetch_online", "Fetch lyrics online (LRCLIB)"), kind: Toggle(true), page: Sync, tip: Some(("sunnylyrics.setting.fetch_online.tooltip", "Only the song's title, artist, album and length are sent to lrclib.net.")) },
     Def { key: "use_local", label: ("sunnylyrics.setting.use_local", "Use local .lrc files"), kind: Toggle(true), page: Sync, tip: None },
     Def { key: "plain", label: ("sunnylyrics.setting.plain", "Plain lyrics"), kind: Choice(&[("sunnylyrics.option.spread", "Spread over the song"), ("sunnylyrics.option.hide", "Don't show")], 0), page: Sync, tip: None },
@@ -268,7 +337,9 @@ pub fn cached(h: &dyn ClientHost) -> std::sync::Arc<Cfg> {
 /// Read the settings now and keep them for [`cached`] (once a client tick).
 pub fn refresh(h: &dyn ClientHost) -> std::sync::Arc<Cfg> {
     let c = std::sync::Arc::new(read(h));
-    super::cats::set_options(c.cat_animations, c.cat_choice == 0);
+    super::cats::set_options(c.cat_animations, c.cat_choice == 0, c.cat_pair);
+    crate::platform::set_music_app(c.music_app);
+    super::font::set(c.font, c.bold);
     *CACHED.lock().unwrap_or_else(|e| e.into_inner()) = Some(c.clone());
     c
 }
@@ -278,7 +349,7 @@ pub fn lyrics_dir(h: &dyn ClientHost) -> std::path::PathBuf {
 }
 
 pub fn read(h: &dyn ClientHost) -> Cfg {
-    Cfg {
+    let mut cfg = Cfg {
         show: match c(h, "show") {
             0 => Where::Hud,
             1 => Where::World,
@@ -329,7 +400,12 @@ pub fn read(h: &dyn ClientHost) -> Cfg {
         world_height: f(h, "world_height"),
         world_backdrop: b(h, "world_backdrop"),
         see_through: b(h, "see_through"),
-        world_ambient: b(h, "world_ambient"),
+        world_ambient: false,
+        lyric_colours: c(h, "lyric_colours").min(1),
+        cat_pair: [(c(h, "cat_left") as usize).min(COAT_OPTIONS.len() - 1), (c(h, "cat_right") as usize).min(COAT_OPTIONS.len() - 1)],
+        music_app: c(h, "music_app").min(3) as u8,
+        font: (c(h, "font") as usize).min(FONT_OPTIONS.len() - 1),
+        bold: b(h, "bold"),
         party_player: match c(h, "party_player") {
             1 => PartyPlayer::Spotify,
             2 => PartyPlayer::Kopuz,
@@ -349,7 +425,9 @@ pub fn read(h: &dyn ClientHost) -> Cfg {
             offset_ms: f(h, "offset").round() as i64,
             lyrics_dir: lyrics_dir(h),
         },
-    }
+    };
+    cfg.world_ambient = cfg.lyric_colours == 0 && uses_fixed_colours(&cfg);
+    cfg
 }
 
 /// The value a setting shows.
@@ -407,6 +485,57 @@ pub fn step(h: &mut dyn ClientHost, d: &Def, steps: f64) {
     let (Some(k), Range(min, max, step, ..)) = (key(d.key), d.kind) else { return };
     let v = ((f(&*h, d.key) + steps * step) / step).round() * step;
     let _ = h.set_setting(k, SettingValue::Range(v.clamp(min, max)));
+}
+
+/// A look preset (the Presets tab): style, font, bold, text and highlight colours and world glow, in one click.
+pub struct Look {
+    pub name: (&'static str, &'static str),
+    /// `Style` index (0 Classic, 1 Vibrant, 2 Rainbow, 3 Album, 4 Scene) and `font::FONTS` index.
+    pub style: u32,
+    pub font: u32,
+    pub bold: bool,
+    pub text: u32,
+    pub highlight: u32,
+    /// 0 off, 1 soft, 2 strong.
+    pub glow: u32,
+}
+
+pub const LOOKS: &[Look] = &[
+    Look { name: ("sunnylyrics.look.clean", "Clean"), style: 0, font: 0, bold: false, text: 0xE8F1FF, highlight: 0x9FD3FF, glow: 0 },
+    Look { name: ("sunnylyrics.look.neon", "Neon"), style: 0, font: 1, bold: false, text: 0xC9A8FF, highlight: 0xFF6BF3, glow: 2 },
+    Look { name: ("sunnylyrics.look.music", "MUSIC"), style: 0, font: 6, bold: false, text: 0xFFF1D6, highlight: 0xFFD54A, glow: 1 },
+    Look { name: ("sunnylyrics.look.rainbow", "Rainbow wave"), style: 2, font: 0, bold: true, text: 0xFFFFFF, highlight: 0xFFD54A, glow: 1 },
+    Look { name: ("sunnylyrics.look.karaoke", "Karaoke"), style: 0, font: 0, bold: true, text: 0xFFFFFF, highlight: 0xFF9A3D, glow: 0 },
+    Look { name: ("sunnylyrics.look.sunset", "Sunset"), style: 1, font: 7, bold: false, text: 0xFFE3C2, highlight: 0xFF7A59, glow: 1 },
+    Look { name: ("sunnylyrics.look.retro", "RETRO"), style: 0, font: 4, bold: false, text: 0x9BF5C8, highlight: 0x4DE0B0, glow: 1 },
+    Look { name: ("sunnylyrics.look.midnight", "Midnight"), style: 0, font: 10, bold: false, text: 0x9DB4FF, highlight: 0xD8E4FF, glow: 1 },
+    Look { name: ("sunnylyrics.look.dreamy", "Dreamy"), style: 0, font: 8, bold: false, text: 0xD9C8FF, highlight: 0xF4A8FF, glow: 1 },
+    Look { name: ("sunnylyrics.look.poster", "POSTER"), style: 0, font: 3, bold: false, text: 0xFFD54A, highlight: 0xFF5C8A, glow: 0 },
+];
+
+fn set_value(h: &mut dyn ClientHost, k: &str, v: SettingValue) {
+    if let Some(key) = key(k) {
+        let _ = h.set_setting(key, v);
+    }
+}
+
+/// Use look `i` (its colours as fixed colours).
+pub fn apply_look(h: &mut dyn ClientHost, i: usize) {
+    let Some(l) = LOOKS.get(i) else { return };
+    set_value(h, "style", SettingValue::Choice(l.style as usize));
+    set_value(h, "font", SettingValue::Choice(l.font as usize));
+    set_value(h, "bold", SettingValue::Toggle(l.bold));
+    set_value(h, "text_colour", SettingValue::Color(l.text));
+    set_value(h, "highlight_colour", SettingValue::Color(l.highlight));
+    set_value(h, "glow", SettingValue::Choice(l.glow as usize));
+    set_value(h, "lyric_colours", SettingValue::Choice(1));
+}
+
+/// The look the settings are on now, if any.
+pub fn look_now(cfg: &Cfg) -> Option<usize> {
+    LOOKS.iter().position(|l| {
+        cfg.style.index() == l.style && cfg.font == l.font as usize && cfg.bold == l.bold && cfg.text & 0xFF_FFFF == l.text && cfg.highlight & 0xFF_FFFF == l.highlight && cfg.glow == l.glow && cfg.lyric_colours == 1
+    })
 }
 
 /// Set choice setting `k` to option `v`.

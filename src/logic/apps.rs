@@ -60,6 +60,16 @@ fn is_hashed(app: &str) -> bool {
     app.len() >= 16 && app.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
 }
 
+/// Whether app id `app` is the preferred music app `pref` (1 Spotify, 2 Kopuz, 3 a browser; 0 takes any).
+pub fn app_matches(pref: u8, app: &str) -> bool {
+    match pref {
+        1 => app.to_ascii_lowercase().contains("spotify"),
+        2 => crate::logic::kopuz::is_kopuz_app(app),
+        3 => is_browser(app),
+        _ => true,
+    }
+}
+
 /// Whether the media session is a web browser (or a web app in one).
 pub fn is_browser(app: &str) -> bool {
     let l = app.to_ascii_lowercase();

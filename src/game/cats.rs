@@ -32,7 +32,7 @@
 //! 2026-11-27 test.
 
 use crate::sunrise::*;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// Whether the cats are drawn.
@@ -42,9 +42,19 @@ pub const CATS: bool = true;
 static ANIMATE: AtomicBool = AtomicBool::new(true);
 static RANDOM: AtomicBool = AtomicBool::new(true);
 
-pub fn set_options(animate: bool, random: bool) {
+/// The picked pair ("Choose my cats"): left and right coat.
+static PICKED: [AtomicUsize; 2] = [AtomicUsize::new(TABBY), AtomicUsize::new(SIAMESE)];
+
+pub fn set_options(animate: bool, random: bool, pair: [usize; 2]) {
     ANIMATE.store(animate, Ordering::Relaxed);
     RANDOM.store(random, Ordering::Relaxed);
+    for (slot, coat) in PICKED.iter().zip(pair) {
+        slot.store(coat, Ordering::Relaxed);
+    }
+}
+
+fn picked() -> [usize; 2] {
+    [PICKED[0].load(Ordering::Relaxed), PICKED[1].load(Ordering::Relaxed)]
 }
 
 /// A picture's size in texels (the launcher's 48 x 35 cat frame, ground shadow on the last row).
@@ -308,7 +318,7 @@ fn pick_pair(seed: &mut u64, last: [usize; 2]) -> [usize; 2] {
 impl World {
     fn new(now: i64, random_pick: bool) -> Self {
         let mut seed = (now as u64) | 1;
-        let pair = if random_pick { pick_pair(&mut seed, [TABBY, SIAMESE]) } else { [TABBY, SIAMESE] };
+        let pair = if random_pick { pick_pair(&mut seed, [TABBY, SIAMESE]) } else { picked() };
         let cats = [Life::new(pair[0], now, &mut seed), Life::new(pair[1], now, &mut seed)];
         let (next_walk, next_heart) = if demo() {
             (now + 4000, now + 15000)
@@ -326,7 +336,7 @@ impl World {
     /// A new pair of cats (the panel was opened again, or the option changed).
     fn repick(&mut self, now: i64, random_pick: bool) {
         self.random = random_pick;
-        self.pair = if random_pick { pick_pair(&mut self.seed, self.pair) } else { [TABBY, SIAMESE] };
+        self.pair = if random_pick { pick_pair(&mut self.seed, self.pair) } else { picked() };
         for i in 0..2 {
             self.cats[i] = Life::new(self.pair[i], now, &mut self.seed);
         }
@@ -541,7 +551,7 @@ pub fn on_title_bar(d: &mut dyn DrawContext, screen_top: f32, [x, y, w, h]: [f32
     let mut g = WORLD.lock().unwrap_or_else(|e| e.into_inner());
     let world = g.get_or_insert_with(|| World::new(now, random_pick));
     // A new pair when the panel opens again (no frame for a while), or when the option changes.
-    if (random_pick && now - world.last_frame > 1500) || random_pick != world.random {
+    if (random_pick && now - world.last_frame > 1500) || random_pick != world.random || (!random_pick && world.pair != picked()) {
         world.repick(now, random_pick);
     }
     if ANIMATE.load(Ordering::Relaxed) {

@@ -15,6 +15,8 @@ finds it by itself. No sign-in is needed.
 - **macOS:** Spotify and Apple Music are seen. The first time, macOS asks whether Minecraft may control them; allow it
   (System Settings > Privacy & Security > Automation). Other players aren't seen on macOS.
 
+If several apps play at once, **Music app** (Sync tab) picks the one to follow: Spotify, Kopuz or your browser. Then only its song shows, and nothing while it isn't playing. **Detect** (default) follows the song your system calls current.
+
 ## Where the lyrics come from
 
 1. **Kopuz's lyrics,** when the song plays in Kopuz.
@@ -39,6 +41,10 @@ Pick a look with **Style** on the Settings page (Display tab):
 - **Album colours**: colours taken from the song's cover art (Windows).
 - **Classic** (default): plain colours, no motion. The lightest on your frame rate: the other styles and lyrics in the world draw more text every frame, so in a big modpack keep Classic on the HUD.
 
+**Font** (Display tab) sets the lyrics' font, on the HUD and in the world: the game's own, Neon, Neon script, Arcade, Terminal, Pixel, Sign, Retro, Handwritten, Marker or Space; **Bold** thickens it. The preview at the bottom of the Settings page shows your lyrics as they will look. The two cats on the panel are a new pair each time (**Cats: Random cats**), or pick them with **Choose my cats**.
+
+The **Presets** tab has ready looks (Clean, Neon, MUSIC, Rainbow wave, Karaoke, Sunset, RETRO, Midnight, Dreamy, POSTER): click one to set the style, font and colours at once, each tile drawn in its own look.
+
 ### Where lines go
 
 **Placement** (World tab, or the Placement button on the `;` panel) sets where lines in the world go, one line at a
@@ -49,7 +55,7 @@ time:
   along (all the way from 20), and new lines go further out and bigger. **Distance** and **Height** move it.
 - **Sky**: each line up on a ring 20 blocks round and 14 high, ahead, right and left in turn, leaning down to face you.
 
-Lines show through walls (**See through walls**, on by default). **Colours from the surroundings** (on by default) tints them by what is around you: fiery by a fire or lava, purple in a warped forest or near endermen, green near zombies or in green country; where nothing around has a colour, they keep the style's colour. **Placement: HUD** shows them on your screen instead.
+Lines show through walls (**See through walls**, on by default). **Lyric colours** (Display tab, for Classic, and for Scene with your highlight colour): **From the surroundings** (default) tints the lyrics by what is around you, on the HUD and in the world: fiery by a fire or lava, purple in a warped forest or near endermen, green near zombies or in green country; where nothing around has a colour, they keep your highlight colour. **Fixed colours** uses the text and highlight colours you pick. Settings that change nothing with your other choices are hidden. **Placement: HUD** shows them on your screen instead.
 
 ## HUD layouts
 

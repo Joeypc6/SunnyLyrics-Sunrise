@@ -8,7 +8,19 @@ mod unix;
 // Built everywhere so its parser is tested on every platform; used on macOS only.
 mod mac;
 
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// The "Music app" setting (0 detect, 1 Spotify, 2 Kopuz, 3 a browser), copied here on each client tick.
+static MUSIC_APP: AtomicU8 = AtomicU8::new(0);
+
+pub fn set_music_app(v: u8) {
+    MUSIC_APP.store(v, Ordering::Relaxed);
+}
+
+pub fn music_app() -> u8 {
+    MUSIC_APP.load(Ordering::Relaxed)
+}
 
 /// What the media session reports (spec 01 "Now playing").
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -51,10 +63,17 @@ pub fn poll_media() -> Result<NowPlaying, MediaError> {
     let r = win::poll_media();
     #[cfg(not(windows))]
     let r = unix::poll_media();
+    // Only the preferred app's song (the session code already looks for it; this catches the rest).
+    let pref = music_app();
+    let r = match r {
+        Ok(np) if !crate::logic::apps::app_matches(pref, &np.app) => Err(MediaError::Nothing),
+        r => r,
+    };
     // Kopuz's own API when the media session shows nothing (macOS, Linux without playerctl), spec 08.
     match r {
         Ok(np) => Ok(np),
-        Err(e) => crate::kopuz::now_playing().ok_or(e),
+        Err(e) if pref == 0 || pref == 2 => crate::kopuz::now_playing().ok_or(e),
+        Err(e) => Err(e),
     }
 }
 

@@ -322,7 +322,7 @@ fn mesh_tag(d: &mut dyn WorldDrawContext, at: [f64; 3], f: &Facing, scale: f64, 
         return glyph_tag(d, super::meshes::glyphs(&[k])[0], k, at, f, scale, argb);
     }
     let key = format!("n{}{}{}|{text}", centre as u8, see_through as u8, backdrop as u8);
-    let width = |d: &dyn WorldDrawContext| if centre { d.text_width(&Text::literal(text)) } else { 0.0 };
+    let width = |d: &dyn WorldDrawContext| if centre { d.text_width(&super::font::text(text)) } else { 0.0 };
     let options = || {
         let mut o = crate::sunrise::WorldTextOptions::default().with_glowing().with_at([-width(&*d) / 2.0, 0.0]);
         o.see_through = see_through;
@@ -330,7 +330,7 @@ fn mesh_tag(d: &mut dyn WorldDrawContext, at: [f64; 3], f: &Facing, scale: f64, 
         o.outline = if backdrop { None } else { Some(super::meshes::WORLD_OUTLINE) };
         o
     };
-    let Some(mesh) = super::meshes::get(&key, || Text::literal(text), options) else { return false };
+    let Some(mesh) = super::meshes::get(&key, || super::font::text(text), options) else { return false };
     crate::perf_count(1);
     if d.draw_text_mesh(mesh, f.at(at, 0.0, 0.5 * scale), f.pose(0.025 * scale as f32), argb).is_ok() {
         return true;

@@ -92,6 +92,20 @@ pub fn forget_glyph(k: (char, Glyph)) {
 }
 
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
+/// Meshes to destroy on the next `prepare` (the lyric font changed).
+static DROPPED: Mutex<Vec<TextMeshRef>> = Mutex::new(Vec::new());
+
+/// The lyric font changed: every mesh is made again in the new font.
+pub fn forget_all() {
+    let mut g = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(c) = g.as_mut() {
+        let mut dropped = DROPPED.lock().unwrap_or_else(|e| e.into_inner());
+        dropped.extend(c.map.drain().map(|(_, e)| e.mesh));
+        dropped.extend(c.glyphs.drain().map(|(_, e)| e.mesh));
+        c.want.clear();
+        c.want_glyphs.clear();
+    }
+}
 
 /// Hook calls (two a frame: the GUI and the world) a mesh may go unused before it is destroyed (about 4 s at 60 fps).
 const KEEP_FRAMES: u64 = 480;
@@ -163,11 +177,12 @@ pub fn prepare(host: &dyn ClientHost) {
         let mut want: Vec<_> = c.want.drain(..n).collect();
         // Glyphs are small: up to 4x as many a call.
         let m = c.want_glyphs.len().min(MAKE_PER_CALL * 4);
-        want.extend(c.want_glyphs.drain(..m).map(|(ch, kind)| (glyph_key(ch, kind), Text::literal(ch.to_string()), kind.options())));
+        want.extend(c.want_glyphs.drain(..m).map(|(ch, kind)| (glyph_key(ch, kind), super::font::text(&ch.to_string()), kind.options())));
         let stale: Vec<String> = c.map.iter().filter(|(_, e)| frame - e.used > KEEP_FRAMES).map(|(k, _)| k.clone()).collect();
         let mut old: Vec<TextMeshRef> = stale.iter().filter_map(|k| c.map.remove(k)).map(|e| e.mesh).collect();
         let stale_g: Vec<(char, Glyph)> = c.glyphs.iter().filter(|(_, e)| frame - e.used > KEEP_FRAMES).map(|(k, _)| *k).collect();
         old.extend(stale_g.iter().filter_map(|k| c.glyphs.remove(k)).map(|e| e.mesh));
+        old.append(&mut DROPPED.lock().unwrap_or_else(|e| e.into_inner()));
         (want, old)
     };
     if t0.is_some() {

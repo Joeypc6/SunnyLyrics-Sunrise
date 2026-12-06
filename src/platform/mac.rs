@@ -48,7 +48,7 @@ pub fn parse(text: &str, now: i64) -> Result<NowPlaying, MediaError> {
     let mut best: Option<NowPlaying> = None;
     for line in text.lines() {
         let f: Vec<&str> = line.split('\t').collect();
-        if f.len() < 7 || f[2].trim().is_empty() {
+        if f.len() < 7 || f[2].trim().is_empty() || !crate::logic::apps::app_matches(super::music_app(), f[0]) {
             continue;
         }
         let ms = |s: &str| s.trim().parse::<i64>().unwrap_or(0).max(0);

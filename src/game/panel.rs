@@ -655,7 +655,7 @@ fn draw_parties(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenV
 // ---- Settings ----------------------------------------------------------------------------------------------------
 
 /// The live preview's height (2026-12-06: "UI to show the effect"), when the screen has room for it.
-const PREVIEW_H: f32 = 50.0;
+const PREVIEW_H: f32 = 60.0;
 
 /// Room under the tabs for rows and the preview.
 fn settings_room(screen: &ScreenView<'_>) -> f32 {
@@ -678,9 +678,10 @@ fn tab_defs() -> Vec<&'static Def> {
     settings::DEFS.iter().filter(|d| d.page == tab).collect()
 }
 
-/// The defs shown now (this slice of the tab) and the number of slices.
-fn shown_defs(screen: &ScreenView<'_>) -> (Vec<&'static Def>, usize, usize) {
-    let all = tab_defs();
+/// The defs shown now (this slice of the tab, without the ones that do nothing with the other settings as they are)
+/// and the number of slices.
+fn shown_defs(screen: &ScreenView<'_>, cfg: &settings::Cfg) -> (Vec<&'static Def>, usize, usize) {
+    let all: Vec<&'static Def> = tab_defs().into_iter().filter(|d| settings::applies(cfg, d.key)).collect();
     let per = settings_rows(screen);
     let slices = all.len().div_ceil(per).max(1);
     let slice = (SLICE.load(Ordering::Relaxed) as usize).min(slices - 1);
@@ -754,16 +755,109 @@ fn segments(cx: f32, y: f32, n: usize) -> Vec<[f32; 4]> {
 }
 
 /// A dropdown's option rows for its field: below it, or above when the window has no room below.
+/// More than eight options go in two columns (the second to the left of the field).
 fn drop_rects(win: Win, field: [f32; 4], n: usize) -> Vec<[f32; 4]> {
-    let h = n as f32 * OPT_H + 4.0;
+    let cols = if n > 8 { 2 } else { 1 };
+    let per = n.div_ceil(cols);
+    let h = per as f32 * OPT_H + 4.0;
     let below = field[1] + BTN_H + 1.0;
-    let y0 = if below + h <= win.foot() - 6.0 { below } else { field[1] - 1.0 - h };
-    (0..n).map(|i| [field[0] + 2.0, y0 + 2.0 + i as f32 * OPT_H, field[2] - 4.0, OPT_H]).collect()
+    let y0 = if below + h <= win.foot() - 6.0 { below } else { (field[1] - 1.0 - h).max(win.y + TITLE_H + 2.0) };
+    let cw = field[2] - 4.0;
+    (0..n).map(|i| [field[0] + 2.0 - (cols - 1 - i / per) as f32 * (cw + 2.0), y0 + 2.0 + (i % per) as f32 * OPT_H, cw, OPT_H]).collect()
 }
 
 /// The control column's rect for row `i`.
 fn row_field(win: Win, i: usize) -> [f32; 4] {
     [win.cx() + win.cw() - CTRL_W, win.top() + 26.0 + i as f32 * SET_ROW, CTRL_W, BTN_H]
+}
+
+// ---- Look presets (the Presets tab) ----
+
+fn on_presets() -> bool {
+    PAGES.get(TAB.load(Ordering::Relaxed) as usize).is_some_and(|p| p.0 == settings::Page::Presets)
+}
+
+/// The preset tiles: two columns between the tabs and the preview.
+fn look_tiles(screen: &ScreenView<'_>, win: Win) -> Vec<[f32; 4]> {
+    let ph = preview_h(screen);
+    let top = win.top() + 26.0;
+    let bottom = if ph > 0.0 { win.foot() - 24.0 - 4.0 - ph - 4.0 } else { win.foot() - 28.0 };
+    let n = settings::LOOKS.len();
+    let rows = n.div_ceil(2);
+    let gap = 3.0;
+    let th = ((bottom - top - gap * (rows as f32 - 1.0)) / rows as f32).floor().max(12.0);
+    let tw = ((win.cw() - gap) / 2.0).floor();
+    (0..n).map(|i| [win.cx() + (i % 2) as f32 * (tw + gap), top + (i / 2) as f32 * (th + gap), tw, th]).collect()
+}
+
+fn look_text(s: &str, font: usize, bold: bool) -> Text {
+    let mut st = TextStyle::default();
+    st.font = super::font::FONTS.get(font).copied().flatten().map(str::to_string);
+    if bold {
+        st.bold = Some(true);
+    }
+    Text::literal(s).with_style(st)
+}
+
+fn look_width(d: &dyn DrawContext, t: &Text, font: usize) -> f32 {
+    let id = super::font::FONTS.get(font).copied().flatten().unwrap_or("minecraft:default");
+    let Some(id) = Identifier::parse_namespaced(id) else { return 0.0 };
+    d.with_tooltip_font(&id, |f| f.width(t).unwrap_or(0) as f32)
+}
+
+fn styled_at(d: &mut dyn DrawContext, t: &Text, at: [f32; 2], scale: f32, argb: u32) {
+    let ops = [PoseOp::Translate(at[0], at[1]), PoseOp::Scale(scale, scale)];
+    let _ = d.draw_gui(&mut |c: &mut dyn GuiCanvas| c.scope(&ops, None, &mut |c: &mut dyn GuiCanvas| c.text(t, [0.0, 0.0], argb, true)));
+}
+
+/// One preset's tile: its name in its own font and colours (glow, rainbow, sunny gradient or a karaoke half-fill).
+fn draw_look(d: &mut dyn DrawContext, l: &settings::Look, r: [f32; 4], hot: bool, current: bool) {
+    d.fill(r, theme::argb(0x14161F, 0.92));
+    control_base(d, r, hot || current);
+    if current {
+        d.fill([r[0] + 1.0, r[1] + 1.0, 2.0, r[3] - 2.0], SUNNY);
+    }
+    let name = tr(l.name.0, l.name.1);
+    let font = l.font as usize;
+    let whole = look_text(&name, font, l.bold);
+    let w1 = look_width(&*d, &whole, font).max(1.0);
+    let scale = ((r[2] - 12.0) / w1).min((r[3] - 6.0) / 9.0).min(1.5);
+    let (w, h) = (w1 * scale, 8.0 * scale);
+    let at = [(r[0] + (r[2] - w) / 2.0).floor(), (r[1] + (r[3] - h) / 2.0).floor()];
+    let secs = crate::platform::now_ms() as f32 / 1000.0;
+    if l.glow > 0 {
+        let a = if l.glow >= 2 { 0.4 } else { 0.22 };
+        for [ox, oy] in [[-1.0, 0.0], [1.0, 0.0], [0.0, -1.0], [0.0, 1.0]] {
+            styled_at(d, &whole, [at[0] + ox, at[1] + oy], scale, theme::argb(l.highlight, a));
+        }
+    }
+    match l.style {
+        // Rainbow and Vibrant: letter by letter.
+        1 | 2 => {
+            let chars: Vec<char> = name.chars().collect();
+            let n = chars.len().max(1);
+            let mut x = at[0];
+            for (k, ch) in chars.iter().enumerate() {
+                let t = look_text(&ch.to_string(), font, l.bold);
+                let colour = if l.style == 2 {
+                    crate::logic::style::hsv(k as f32 / n as f32 + secs * 0.15, 0.65, 1.0)
+                } else {
+                    let p = k as f32 / (n - 1).max(1) as f32;
+                    let v = crate::logic::style::VIBRANT;
+                    if p < 0.5 { crate::logic::style::lerp(v[0], v[1], p * 2.0) } else { crate::logic::style::lerp(v[1], v[2], p * 2.0 - 1.0) }
+                };
+                let wave = if l.style == 2 { (secs * 3.0 + k as f32 * 0.6).sin() * scale } else { 0.0 };
+                styled_at(d, &t, [x, at[1] + wave], scale, 0xFF00_0000 | colour);
+                x += look_width(&*d, &t, font) * scale;
+            }
+        }
+        // The others: the text colour, the first part sung in the highlight colour.
+        _ => {
+            styled_at(d, &whole, at, scale, 0xFF00_0000 | l.text);
+            let sung = (w * 0.55).floor();
+            let _ = d.with_scissor([at[0], r[1], sung, r[3]], &mut |d: &mut dyn DrawContext| styled_at(d, &whole, at, scale, 0xFF00_0000 | l.highlight));
+        }
+    }
 }
 
 fn init_settings(host: &dyn ClientHost, screen: &ScreenView<'_>, widgets: &mut dyn ScreenWidgets) {
@@ -780,7 +874,15 @@ fn init_settings(host: &dyn ClientHost, screen: &ScreenView<'_>, widgets: &mut d
         });
         widgets.add_button(b.active(i != current));
     }
-    let (defs, slice, slices) = shown_defs(screen);
+    if on_presets() {
+        for (i, r) in look_tiles(screen, win).into_iter().enumerate() {
+            widgets.add_button(hit(r, move |_s: &mut ButtonState, h: &mut dyn ClientHost| {
+                settings::apply_look(h, i);
+                settings::refresh(&*h);
+            }));
+        }
+    }
+    let (defs, slice, slices) = if on_presets() { (Vec::new(), 0, 1) } else { shown_defs(screen, &settings::cached(host)) };
     let open = drop_open().and_then(|key| defs.iter().position(|d| d.key == key).map(|i| (i, defs[i])));
     if open.is_none() {
         set_drop(None);
@@ -820,6 +922,7 @@ fn init_settings(host: &dyn ClientHost, screen: &ScreenView<'_>, widgets: &mut d
                             moved(d.key, usize::from(settings::b(&*h, d.key)));
                             settings::cycle(h, d);
                             settings::refresh(&*h);
+                            remount(h);
                         }));
                     }
                     Kind::Choice(..) if segmented(d) => {
@@ -830,6 +933,7 @@ fn init_settings(host: &dyn ClientHost, screen: &ScreenView<'_>, widgets: &mut d
                                     moved(d.key, was);
                                     settings::set_choice(h, d.key, k as u32);
                                     settings::refresh(&*h);
+                                    remount(h);
                                 }
                             }));
                         }
@@ -916,8 +1020,14 @@ fn draw_settings(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &Screen
     let win = settings_win(screen);
     frame(d, win, &tr("sunnylyrics.panel.page_settings", "Settings"));
     let (x, w) = (win.cx(), win.cw());
-    let (defs, _, _) = shown_defs(screen);
+    let (defs, _, _) = if on_presets() { (Vec::new(), 0, 1) } else { shown_defs(screen, cfg) };
     let open = drop_open();
+    if on_presets() {
+        let now = settings::look_now(cfg);
+        for (i, (r, l)) in look_tiles(screen, win).into_iter().zip(settings::LOOKS).enumerate() {
+            draw_look(d, l, r, inside(r, screen.mouse), now == Some(i));
+        }
+    }
     let m = screen.mouse;
     let mut hover: Option<&Def> = None;
     for (i, def) in defs.iter().enumerate() {
@@ -1025,8 +1135,9 @@ fn draw_settings(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &Screen
         && let Kind::Choice(opts, _) = def.kind
     {
         let rects = drop_rects(win, row_field(win, i), opts.len());
-        let (first, last) = (rects[0], rects[rects.len() - 1]);
-        let panel = [first[0] - 2.0, first[1] - 2.0, first[2] + 4.0, last[1] + OPT_H - first[1] + 4.0];
+        let (l, t) = (rects.iter().map(|r| r[0]).fold(f32::MAX, f32::min), rects.iter().map(|r| r[1]).fold(f32::MAX, f32::min));
+        let (r, b) = (rects.iter().map(|r| r[0] + r[2]).fold(0.0, f32::max), rects.iter().map(|r| r[1] + r[3]).fold(0.0, f32::max));
+        let panel = [l - 2.0, t - 2.0, r - l + 4.0, b - t + 4.0];
         d.fill([panel[0] + 2.0, panel[1] + 2.0, panel[2], panel[3]], theme::argb(0x000000, 0.35));
         d.fill(panel, theme::argb(0x1F1A1C, 0.97));
         control_base(d, panel, true);
@@ -1049,6 +1160,7 @@ fn draw_settings(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &Screen
     // The hint line: the hovered setting's tooltip, or how to use the page.
     let hint = match hover.and_then(|d| d.tip) {
         Some((k, en)) => tr(k, en),
+        None if on_presets() => tr("sunnylyrics.settings.presets_hint", "Click a look to use it: style, font and colours at once. The preview shows your lyrics in it."),
         None => tr("sunnylyrics.settings.hint", "Point at a setting for help. ‹ › step, « » step ×10."),
     };
     let hy = win.foot() - 24.0;

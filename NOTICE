@@ -13,3 +13,16 @@ Cat art by xmilon (Sunrise team), from Sunrise (The Sunrise contributors), used 
 
 Kopuz support follows Kopuz's public API description (https://github.com/Kopuz-org/kopuz, EUPL-1.2). No Kopuz code is
 included.
+
+Lyric fonts (assets/sunnylyrics/font/*.ttf), unmodified, each under its own licence (assets/sunnylyrics/font/licenses, *.ofl.txt and marker.license.txt):
+  neon.ttf         Tilt Neon, Copyright The Tilt Project Authors. SIL Open Font License 1.1.
+  neon_script.ttf  Neonderthaw, Copyright The Neonderthaw Project Authors. SIL Open Font License 1.1.
+  arcade.ttf       Press Start 2P, Copyright 2012 The Press Start 2P Project Authors. SIL Open Font License 1.1.
+  terminal.ttf     VT323, Copyright The VT323 Project Authors. SIL Open Font License 1.1.
+  pixel.ttf        Silkscreen, Copyright 2001 The Silkscreen Project Authors. SIL Open Font License 1.1.
+  sign.ttf         Bungee, Copyright The Bungee Project Authors. SIL Open Font License 1.1.
+  retro.ttf        Righteous, Copyright 2011 Brian J. Bonislawsky DBA Astigmatic (AOETI). SIL Open Font License 1.1.
+  handwritten.ttf  Pacifico, Copyright The Pacifico Project Authors. SIL Open Font License 1.1.
+  marker.ttf       Permanent Marker, Copyright Font Diner. Apache License 2.0.
+  space.ttf        Orbitron, Copyright The Orbitron Project Authors. SIL Open Font License 1.1.
+  From Google Fonts (https://github.com/google/fonts).

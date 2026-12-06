@@ -9,7 +9,18 @@ pub fn poll_media() -> Result<NowPlaying, MediaError> {
         return super::mac::poll_media();
     }
     let fmt = "{{status}}\t{{xesam:title}}\t{{xesam:artist}}\t{{xesam:album}}\t{{mpris:length}}\t{{position}}\t{{playerName}}";
-    let out = Command::new("playerctl").args(["metadata", "--format", fmt]).output().map_err(|_| MediaError::Unsupported("Install playerctl so Sunny Lyrics can see your music player."))?;
+    // A preferred app ("Music app"): only its players.
+    let players = match super::music_app() {
+        1 => Some("spotify"),
+        2 => Some("kopuz"),
+        3 => Some("chromium,chrome,google-chrome,firefox,brave,vivaldi,opera,microsoft-edge,plasma-browser-integration"),
+        _ => None,
+    };
+    let mut cmd = Command::new("playerctl");
+    if let Some(p) = players {
+        cmd.args(["-p", p]);
+    }
+    let out = cmd.args(["metadata", "--format", fmt]).output().map_err(|_| MediaError::Unsupported("Install playerctl so Sunny Lyrics can see your music player."))?;
     if !out.status.success() {
         return Err(MediaError::Nothing);
     }

@@ -16,6 +16,8 @@ ton système. Sunny Lyrics le trouve tout seul. Aucune connexion n'est nécessai
   autorisez-le (Réglages Système > Confidentialité et sécurité > Automatisation). Les autres lecteurs ne sont pas
   détectés sous macOS.
 
+Si plusieurs applis jouent en même temps, **Appli musicale** (onglet Synchro) choisit celle à suivre : Spotify, Kopuz ou ton navigateur. Seul son morceau s'affiche alors, et rien tant qu'elle ne joue pas. **Détecter** (par défaut) suit le morceau que ton système indique comme actuel.
+
 ## D'où viennent les paroles
 
 1. **Les paroles de Kopuz,** quand le titre joue dans Kopuz.
@@ -42,6 +44,10 @@ Choisis un rendu avec **Style** sur la page Paramètres (onglet Affichage) :
 - **Couleurs de l'album** : couleurs tirées de la pochette du titre (Windows).
 - **Classique** (par défaut) : couleurs unies, sans mouvement. Le plus léger pour les FPS : les autres styles et les paroles dans le monde dessinent plus de texte à chaque image.
 
+**Police** (onglet Affichage) règle la police des paroles, sur le HUD et dans le monde : celle du jeu, Néon, Néon cursive, Arcade, Terminal, Pixel, Enseigne, Rétro, Manuscrite, Marqueur ou Spatial ; **Gras** l'épaissit. L'aperçu en bas de la page des réglages montre tes paroles telles qu'elles apparaîtront. Les deux chats du panneau changent à chaque ouverture (**Chats : Chats au hasard**), ou choisis-les avec **Choisir mes chats**.
+
+L'onglet **Styles** propose des looks tout prêts (Épuré, Néon, MUSIQUE, Vague arc-en-ciel, Karaoké, Coucher de soleil, RÉTRO, Minuit, Rêveur, AFFICHE) : un clic règle style, police et couleurs d'un coup ; chaque tuile s'affiche dans son look.
+
 ### Où vont les lignes
 
 **Placement** (onglet Monde, ou le bouton Placement du panneau `;`) choisit où vont les lignes dans le monde, une ligne
@@ -54,7 +60,7 @@ Choisis un rendu avec **Style** sur la page Paramètres (onglet Affichage) :
 - **Ciel** : chaque ligne en hauteur sur un cercle de 20 blocs autour de toi et 14 de haut, devant, à droite puis à
   gauche, penchée vers toi.
 
-Les lignes se voient à travers les murs (**Visible à travers les murs**, activé par défaut). **Couleurs de l'environnement** (activé par défaut) les teinte selon ce qui t'entoure : ardentes près d'un feu ou de la lave, violettes dans une forêt biscornue ou près d'endermen, vertes près de zombies ou dans la verdure ; là où rien n'a de couleur, elles gardent celle du style. **Placement : HUD** les
+Les lignes se voient à travers les murs (**Visible à travers les murs**, activé par défaut). **Couleurs des paroles** (onglet Affichage, pour Classique, et pour Scène avec ta couleur de surlignage) : **De l'environnement** (par défaut) teinte les paroles selon ce qui t'entoure, sur le HUD et dans le monde : ardentes près d'un feu ou de lave, violettes dans une forêt biscornue ou près d'endermen, vertes près de zombies ou dans la verdure ; là où rien n'a de couleur, elles gardent ta couleur de surlignage. **Couleurs fixes** utilise les couleurs de texte et de surlignage que tu choisis. Les réglages qui ne changent rien avec tes autres choix sont masqués. **Placement : HUD** les
 affiche plutôt à l'écran.
 
 ## Dispositions de l'ATH

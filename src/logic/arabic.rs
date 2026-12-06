@@ -405,6 +405,11 @@ impl<K: std::hash::Hash + Eq, V> Memo<K, V> {
         Self { map: std::sync::Mutex::new(None), cap }
     }
 
+    /// Forget everything (the lyric font changed).
+    pub fn clear(&self) {
+        *self.map.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     /// The value for `key`, owning the key and computing the value only on a miss.
     pub fn get<Q>(&self, key: &Q, make: impl FnOnce() -> V) -> std::sync::Arc<V>
     where
