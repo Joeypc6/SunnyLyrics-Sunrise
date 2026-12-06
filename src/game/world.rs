@@ -384,8 +384,8 @@ fn mesh_tag_in(d: &mut dyn WorldDrawContext, at: [f64; 3], f: &Facing, scale: f6
         o.outline = if backdrop || ring { None } else { Some(super::meshes::WORLD_OUTLINE) };
         o
     };
-    let flags = (centre as u8, see_through as u8, backdrop as u8, ring as u8);
-    let Some(mesh) = super::meshes::keyed(format_args!("n{}{}{}{}|{text}", flags.0, flags.1, flags.2, flags.3), |key| super::meshes::get(key, || super::font::world_text(text), options)) else { return false };
+    let key = format!("n{}{}{}{}|{text}", centre as u8, see_through as u8, backdrop as u8, ring as u8);
+    let Some(mesh) = super::meshes::get(&key, || super::font::world_text(text), options) else { return false };
     crate::perf_count(1);
     if ring {
         ring_draw(d, mesh, f.at(at, 0.0, 0.5 * scale), f, scale, argb);
@@ -393,7 +393,7 @@ fn mesh_tag_in(d: &mut dyn WorldDrawContext, at: [f64; 3], f: &Facing, scale: f6
     if d.draw_text_mesh(mesh, f.at(at, 0.0, 0.5 * scale), f.pose(0.025 * scale as f32), argb).is_ok() {
         return true;
     }
-    super::meshes::forget(&format!("n{}{}{}{}|{text}", flags.0, flags.1, flags.2, flags.3));
+    super::meshes::forget(&key);
     false
 }
 

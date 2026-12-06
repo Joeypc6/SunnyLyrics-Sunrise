@@ -83,12 +83,11 @@ pub fn draw_line(d: &mut dyn DrawContext, text: &str, at: [f32; 2], scale: f32, 
     let shadow = shadow && !soft;
     // A line drawn as one string (in the kerning font, or plain) is drawn from its retained mesh, made once.
     if l.2.is_some() || l.1.is_none() {
+        let key = format!("g{}{}", u8::from(shadow), text);
         let mesh = crate::span("h.mesh_get", || {
-            super::meshes::keyed(format_args!("g{}{}", u8::from(shadow), text), |key| {
-                super::meshes::get(key, || l.2.clone().unwrap_or_else(|| Text::literal(text)), || {
-                    let o = WorldTextOptions::default();
-                    if shadow { o.with_shadow() } else { o }
-                })
+            super::meshes::get(&key, || l.2.clone().unwrap_or_else(|| Text::literal(text)), || {
+                let o = WorldTextOptions::default();
+                if shadow { o.with_shadow() } else { o }
             })
         });
         if let Some(mesh) = mesh {
@@ -107,7 +106,7 @@ pub fn draw_line(d: &mut dyn DrawContext, text: &str, at: [f32; 2], scale: f32, 
                 crate::perf_count(1);
                 return;
             }
-            super::meshes::forget(&format!("g{}{}", u8::from(shadow), text));
+            super::meshes::forget(&key);
         }
     }
     // One draw for the whole line in the kerning font, scaled about its top left.
@@ -628,34 +627,30 @@ pub fn marquee(d: &mut dyn DrawContext, [x, y, w, h]: [f32; 4], width: f32, sinc
 fn swatch(d: &mut dyn DrawContext, x: f32, y: f32, size: f32, pal: &[u32; 3], alpha: f32) {
     let n = size as i32;
     let (b1, b2) = (2.0 * size / 3.0, 4.0 * size / 3.0);
-    let mut rects: Vec<([f32; 4], u32)> = Vec::with_capacity(n.max(0) as usize * 3);
     for row in 0..n {
         let r = row as f32;
         let cut1 = (b1 - r).clamp(0.0, size);
         let cut2 = (b2 - r).clamp(0.0, size);
         if cut1 > 0.0 {
-            rects.push(([x, y + r, cut1, 1.0], argb(pal[0], alpha)));
+            d.fill([x, y + r, cut1, 1.0], argb(pal[0], alpha));
         }
         if cut2 > cut1 {
-            rects.push(([x + cut1, y + r, cut2 - cut1, 1.0], argb(pal[1], alpha)));
+            d.fill([x + cut1, y + r, cut2 - cut1, 1.0], argb(pal[1], alpha));
         }
         if size > cut2 {
-            rects.push(([x + cut2, y + r, size - cut2, 1.0], argb(pal[2], alpha)));
+            d.fill([x + cut2, y + r, size - cut2, 1.0], argb(pal[2], alpha));
         }
     }
-    theme::fills(d, &rects);
 }
 
 /// Five decorative equaliser bars (they follow the song time, not the audio: Sunrise gives mods no levels).
 fn equaliser(d: &mut dyn DrawContext, x: f32, bottom: f32, h: f32, playing: bool, secs: f32, colour: u32, alpha: f32) {
-    let mut bars = [([0.0f32; 4], 0u32); 5];
-    for (i, bar) in bars.iter_mut().enumerate() {
+    for i in 0..5 {
         let f = i as f32;
         let level = if playing { 0.3 + 0.7 * ((secs * (4.0 + f * 1.3) + f * 1.7).sin() * 0.5 + 0.5) } else { 0.15 };
         let bh = (h * level).max(1.0);
-        *bar = ([x + f * 3.0, bottom - bh, 2.0, bh], argb(colour, alpha));
+        d.fill([x + f * 3.0, bottom - bh, 2.0, bh], argb(colour, alpha));
     }
-    theme::fills(d, &bars);
 }
 
 fn progress(snap: &Snap) -> Option<f32> {
@@ -733,7 +728,8 @@ pub fn draw_corner(host: &dyn ClientHost, d: &mut dyn DrawContext, cfg: &Cfg, sn
     crate::span("c.eq", || equaliser(d, text_x, y + 32.0, 6.0, snap.playing, secs, theme::ACCENT_HI, a));
     if let Some(f) = progress(snap) {
         let bar = [x + TOAST_H, y + TOAST_H - 4.0, TOAST_W - TOAST_H - 6.0, 2.0];
-        theme::fills(d, &[(bar, argb(theme::TEXT, 0.15 * a)), ([bar[0], bar[1], bar[2] * f, 2.0], argb(theme::ACCENT_HI, a))]);
+        d.fill(bar, argb(theme::TEXT, 0.15 * a));
+        d.fill([bar[0], bar[1], bar[2] * f, 2.0], argb(theme::ACCENT_HI, a));
     }
 }
 
@@ -804,10 +800,9 @@ fn draw_card(d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap) {
             draw_rows(d, cfg, &pal, &rows, x + w / 2.0, top, fade_in, 1.0, secs, now, &mut anim);
         });
     }
-    let bar = ([x + 1.0, y + h - 3.0, w - 2.0, 2.0], argb(0xFFFFFF, 0.15));
-    match progress(snap) {
-        Some(f) => theme::fills(d, &[bar, ([x + 1.0, y + h - 3.0, (w - 2.0) * f, 2.0], argb(pal[0], 1.0))]),
-        None => theme::fills(d, &[bar]),
+    d.fill([x + 1.0, y + h - 3.0, w - 2.0, 2.0], argb(0xFFFFFF, 0.15));
+    if let Some(f) = progress(snap) {
+        d.fill([x + 1.0, y + h - 3.0, (w - 2.0) * f, 2.0], argb(pal[0], 1.0));
     }
 }
 
