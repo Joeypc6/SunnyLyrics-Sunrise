@@ -67,6 +67,22 @@ pub fn text(s: &str) -> Text {
     Text::literal(s).with_style(st)
 }
 
+/// `s` as world lyric text: the same font made at a much higher resolution (`<font>_world.json`, about 120 texels a
+/// glyph), since a world line can fill the screen and the GUI copy (4 texels a pixel) went blurry and blocky there
+/// (PC shots 2026-12-06). The widths are the same as the GUI copy's.
+pub fn world_text(s: &str) -> Text {
+    let (f, bold) = now();
+    if f == 0 && !bold {
+        return Text::literal(s);
+    }
+    let mut st = TextStyle::default();
+    st.font = FONTS[f].map(|id| format!("{id}_world"));
+    if bold {
+        st.bold = Some(true);
+    }
+    Text::literal(s).with_style(st)
+}
+
 /// The style for a styled Scene row: the lyric font and bold on top of `st`.
 pub fn apply(st: &mut TextStyle) {
     let (f, bold) = now();

@@ -1,0 +1,18 @@
+{
+  "providers": [
+    {
+      "type": "ttf",
+      "file": "sunnylyrics:neon.ttf",
+      "size": 11,
+      "oversample": 11.0,
+      "shift": [
+        0,
+        1
+      ]
+    },
+    {
+      "type": "reference",
+      "id": "minecraft:default"
+    }
+  ]
+}

@@ -569,6 +569,17 @@ pub fn on_title_bar(d: &mut dyn DrawContext, screen_top: f32, [x, y, w, h]: [f32
         // The heart needs the right cat to reach the left one: its offset to sit back to back.
         let meet = (homes[0] + HEART_GAP * s - homes[1]) / s;
         let meet = (room[1] != 0.0 && meet < -2.0).then_some(meet);
+        // A walk from the other placement (the short main page puts them above, the tall settings page in the bar)
+        // never carries over: each cat stays within its own range here, so none lands on the title.
+        for (i, (c, r)) in world.cats.iter_mut().zip(room).enumerate() {
+            // The right cat may also be on its way to the heart.
+            let reach = if i == 1 { meet.map_or(r, |m| m.min(r)) } else { r };
+            let (lo, hi) = (reach.min(0.0), r.max(0.0));
+            if c.offset < lo || c.offset > hi {
+                c.offset = c.offset.clamp(lo, hi);
+                c.walk = None;
+            }
+        }
         world.advance(now, room, meet);
     } else {
         world.heart = None;

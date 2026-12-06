@@ -881,6 +881,12 @@ pub fn draw_preview(d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap, [x, y, w, h
             if world || layout == Layout::Compact || !around_rows {
                 r.retain(|row| row.fill.is_some());
             }
+            // One row above and one below the current line (a long line around it wraps to more rows, which ran over
+            // the top of the box: PC shot 2026-12-06 10.01.21).
+            if let (Some(a), Some(b)) = (r.iter().position(|row| row.fill.is_some()), r.iter().rposition(|row| row.fill.is_some())) {
+                r.truncate(b + 2);
+                r.drain(..a.saturating_sub(1));
+            }
             let base = cfg.hud_scale.max(0.1);
             for row in &mut r {
                 row.scale /= base;
@@ -903,7 +909,8 @@ pub fn draw_preview(d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap, [x, y, w, h
     let big = if layout == Layout::Strip { 1.25 } else { 1.0 };
     let widest = rows.iter().map(|r| line_width(&*d, &r.text) * r.scale).fold(0.0f32, f32::max).max(1.0);
     let tall: f32 = rows.iter().map(|r| LINE_H * r.scale).sum::<f32>().max(1.0);
-    let s = (big * cfg.hud_scale.clamp(0.75, 1.5)).min((w - 20.0) / widest).min((h - 11.0) / tall);
+    // The "Preview" tag takes the box's top 9 px.
+    let s = (big * cfg.hud_scale.clamp(0.75, 1.5)).min((w - 20.0) / widest).min((h - 20.0) / tall);
     for row in &mut rows {
         row.scale *= s;
     }
@@ -911,7 +918,7 @@ pub fn draw_preview(d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap, [x, y, w, h
     let block_h: f32 = rows.iter().map(|r| LINE_H * r.scale).sum();
     let block_w = rows.iter().map(|r| line_width(&*d, &r.text) * r.scale).fold(0.0f32, f32::max);
     let cx = x + w / 2.0;
-    let top = y + ((h - 5.0 - block_h) / 2.0).floor();
+    let top = y + 9.0 + ((h - 14.0 - block_h) / 2.0).floor();
     let (pw, ph) = (block_w + 12.0, block_h + 6.0);
     let x0 = cx - pw / 2.0;
     match layout {

@@ -143,16 +143,21 @@ fn fit(d: &dyn DrawContext, text: &str, max: f32) -> String {
 
 /// Up to two lines of `text` within `max` px (the rest cut with "…").
 fn wrap2(d: &dyn DrawContext, text: &str, max: f32) -> Vec<String> {
+    wrap_n(d, text, max, 2)
+}
+
+/// Up to `n` lines of `text` within `max` px (the rest cut with "…").
+fn wrap_n(d: &dyn DrawContext, text: &str, max: f32, n: usize) -> Vec<String> {
     let mut rows = vec![String::new()];
     for word in text.split_whitespace() {
         let cur = rows.last_mut().expect("one row");
         let next = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
         if d.text_width(&next) <= max || cur.is_empty() {
             *cur = next;
-        } else if rows.len() < 2 {
+        } else if rows.len() < n {
             rows.push(word.to_string());
         } else {
-            let last = rows.last_mut().expect("two rows");
+            let last = rows.last_mut().expect("n rows");
             *last = fit(d, &format!("{last} {word}…"), max);
             break;
         }
@@ -1010,6 +1015,19 @@ fn accent_fill(d: &mut dyn DrawContext, [x, y, w, h]: [f32; 4]) {
     d.fill([x + 1.0, y, w - 2.0, 1.0], theme::argb(theme::ACCENT_HI, 0.55));
 }
 
+/// `text` at `at` within `max` px: shrunk a little when it is just too long (2026-12-06: "From the surroundin…"),
+/// cut with "…" only past that.
+fn fit_text(d: &mut dyn DrawContext, text: &str, [x, y]: [f32; 2], max: f32, colour: u32) {
+    let tw = d.text_width(text);
+    if tw <= max {
+        d.text(text, [x, y], colour, true);
+        return;
+    }
+    let s = (max / tw).max(0.75);
+    let t = fit(&*d, text, max / s);
+    d.text_scaled(&t, [x, y + (8.0 - 8.0 * s) / 2.0], s, colour, true);
+}
+
 fn centred(d: &mut dyn DrawContext, text: &str, r: [f32; 4], colour: u32) {
     let t = fit(&*d, text, r[2] - 4.0);
     let tw = d.text_width(&t);
@@ -1109,7 +1127,7 @@ fn draw_settings(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &Screen
                 let is_open = open == Some(def.key);
                 control_base(d, field, hot || is_open);
                 let v = settings::value_text(host, def);
-                d.text(&fit(&*d, &v, CTRL_W - 20.0), [cx + 6.0, y + 6.0], WHITE, true);
+                fit_text(d, &v, [cx + 6.0, y + 6.0], CTRL_W - 24.0, WHITE);
                 // The arrow, drawn (the font's small triangles read as a dash): down, or up while the list is open.
                 for r in 0..3 {
                     let row = if is_open { 2 - r } else { r };
@@ -1163,9 +1181,11 @@ fn draw_settings(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &Screen
         None if on_presets() => tr("sunnylyrics.settings.presets_hint", "Click a look to use it: style, font and colours at once. The preview shows your lyrics in it."),
         None => tr("sunnylyrics.settings.hint", "Point at a setting for help. ‹ › step, « » step ×10."),
     };
-    let hy = win.foot() - 24.0;
-    for (i, line) in wrap2(&*d, &hint, w).iter().enumerate() {
-        d.text_scaled(line, [x, hy + i as f32 * 8.0], 0.75, if hover.is_some() { GREY } else { DIM }, false);
+    // Measured at the size it is drawn (0.75), up to three lines, so a long tip is read whole.
+    let lines = wrap_n(&*d, &hint, w / 0.75, 3);
+    let (hy, step) = if lines.len() > 2 { (win.foot() - 26.0, 7.0) } else { (win.foot() - 24.0, 8.0) };
+    for (i, line) in lines.iter().enumerate() {
+        d.text_scaled(line, [x, hy + i as f32 * step], 0.75, if hover.is_some() { GREY } else { DIM }, false);
     }
 }
 

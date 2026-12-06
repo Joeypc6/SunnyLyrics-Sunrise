@@ -286,6 +286,33 @@ impl View {
         ahead > 0.5 && out / ahead <= self.tan_h() && top.abs().max(bottom.abs()) / ahead <= self.tan_v()
     }
 
+    /// The share (0.2..=1) of its size a line keeps so that, placed straight ahead at the set distance and height (or on
+    /// the Sky ring), all of it is on screen. The line's top is `LINE_TOP` over its point at any size.
+    fn shrink(&self, placement: Placement, distance: f64, height: f64) -> f64 {
+        let mut k = 1.0;
+        while k > 0.2 {
+            let ok = match placement {
+                Placement::Ahead => {
+                    // The top stays `LINE_TOP` over the point whatever the size, so only the width and the bottom
+                    // row decide.
+                    let bottom = height - HEIGHT_JITTER + LINE_TOP - self.tall * k;
+                    self.fits(0.0, self.half_width * k, distance.max(1.0), (bottom, bottom), false)
+                }
+                Placement::Sky => {
+                    let wide_k = SKY_RADIUS.hypot(SKY_HEIGHT) / distance.max(1.0);
+                    let (ahead, _) = outer_end(0.0, self.half_width * k * wide_k, SKY_RADIUS, true);
+                    self.fits(0.0, self.half_width * k * wide_k, SKY_RADIUS, (0.0, 0.0), true)
+                        && (self.tall * k + LINE_TOP) * wide_k + DRIFT_ROOM <= ahead * self.tan_v() * 2.0
+                }
+            };
+            if ok {
+                break;
+            }
+            k *= 0.93;
+        }
+        k.max(0.2)
+    }
+
     /// The turn nearest `wanted` (same side) that leaves the line all on screen; none if even straight ahead is too
     /// wide.
     fn max_turn(&self, wanted: f64, half_width: f64, dist: f64, rows: (f64, f64), faces_eye: bool) -> f64 {
@@ -322,7 +349,7 @@ fn mesh_tag(d: &mut dyn WorldDrawContext, at: [f64; 3], f: &Facing, scale: f64, 
         return glyph_tag(d, super::meshes::glyphs(&[k])[0], k, at, f, scale, argb);
     }
     let key = format!("n{}{}{}|{text}", centre as u8, see_through as u8, backdrop as u8);
-    let width = |d: &dyn WorldDrawContext| if centre { d.text_width(&super::font::text(text)) } else { 0.0 };
+    let width = |d: &dyn WorldDrawContext| if centre { d.text_width(&super::font::world_text(text)) } else { 0.0 };
     let options = || {
         let mut o = crate::sunrise::WorldTextOptions::default().with_glowing().with_at([-width(&*d) / 2.0, 0.0]);
         o.see_through = see_through;
@@ -330,7 +357,7 @@ fn mesh_tag(d: &mut dyn WorldDrawContext, at: [f64; 3], f: &Facing, scale: f64, 
         o.outline = if backdrop { None } else { Some(super::meshes::WORLD_OUTLINE) };
         o
     };
-    let Some(mesh) = super::meshes::get(&key, || super::font::text(text), options) else { return false };
+    let Some(mesh) = super::meshes::get(&key, || super::font::world_text(text), options) else { return false };
     crate::perf_count(1);
     if d.draw_text_mesh(mesh, f.at(at, 0.0, 0.5 * scale), f.pose(0.025 * scale as f32), argb).is_ok() {
         return true;
@@ -464,6 +491,10 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
             let widest = rows.iter().map(|r| text_px(r)).fold(0.0f32, f32::max) as f64;
             let px = 0.025 * TEXT_SCALE * cfg.text_size;
             let fit = View::of(view.camera, widest / 2.0 * px, rows.len() as f64 * ROW_PX * px);
+            // Too big to be all on screen even straight ahead (a large text size, a narrow or short window): smaller,
+            // so no row runs off the top or the sides (PC shot 2026-12-06 09.58.15).
+            let shrink = fit.shrink(cfg.placement, cfg.world_distance, cfg.world_height);
+            let fit = View { half_width: fit.half_width * shrink, tall: fit.tall * shrink, ..fit };
             let (at, scale, sky) = match cfg.placement {
                 Placement::Sky => {
                     let step = w.sky_step;
@@ -480,7 +511,7 @@ pub fn draw(view: &WorldRenderView<'_>, d: &mut dyn WorldDrawContext, cfg: &Cfg,
                 }
             };
             w.glide_left = [0.0; 3];
-            w.line = Some(Line { rows, at, scale: TEXT_SCALE * cfg.text_size * scale, sky });
+            w.line = Some(Line { rows, at, scale: TEXT_SCALE * cfg.text_size * scale * shrink, sky });
         }
     } else if let (Some(before), Some(_)) = (last_eye, w.line.as_ref()) {
         // Moving: a teleport glides the line after you; fast travel carries it along (level only).
@@ -720,6 +751,25 @@ mod tests {
                 assert!((at[1] + (LINE_TOP + DRIFT_ROOM) * k) / z <= tan_v, "{at:?}");
             }
         }
+    }
+
+    /// A normal line keeps its size; one too big for the screen (an ultrawide's short height, a large text size) is
+    /// made smaller until its rows and width fit straight ahead.
+    #[test]
+    fn big_lines_shrink_to_fit() {
+        let v_half: f64 = 35.0;
+        let h_half = (v_half.to_radians().tan() * 21.0 / 9.0).atan().to_degrees();
+        let px = 0.025 * TEXT_SCALE;
+        let normal = View { v_half, h_half, half_width: 40.0 * px, tall: 2.0 * ROW_PX * px };
+        assert_eq!(normal.shrink(Placement::Ahead, 15.0, 2.5), 1.0);
+        let big = View { half_width: normal.half_width * 3.0, tall: normal.tall * 12.0, ..normal };
+        for placement in [Placement::Ahead, Placement::Sky] {
+            let k = big.shrink(placement, 15.0, 2.5);
+            assert!(k < 1.0 && k >= 0.2, "{k}");
+        }
+        let k = big.shrink(Placement::Ahead, 15.0, 2.5);
+        let bottom = 2.5 - HEIGHT_JITTER + LINE_TOP - big.tall * k;
+        assert!(big.fits(0.0, big.half_width * k, 15.0, (bottom, bottom), false));
     }
 
     #[test]

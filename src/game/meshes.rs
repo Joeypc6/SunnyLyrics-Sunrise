@@ -39,6 +39,10 @@ pub enum Glyph {
 }
 
 impl Glyph {
+    fn world(self) -> bool {
+        matches!(self, Glyph::World | Glyph::WorldSeeThrough)
+    }
+
     fn options(self) -> WorldTextOptions {
         let o = WorldTextOptions::default();
         match self {
@@ -177,7 +181,7 @@ pub fn prepare(host: &dyn ClientHost) {
         let mut want: Vec<_> = c.want.drain(..n).collect();
         // Glyphs are small: up to 4x as many a call.
         let m = c.want_glyphs.len().min(MAKE_PER_CALL * 4);
-        want.extend(c.want_glyphs.drain(..m).map(|(ch, kind)| (glyph_key(ch, kind), super::font::text(&ch.to_string()), kind.options())));
+        want.extend(c.want_glyphs.drain(..m).map(|(ch, kind)| (glyph_key(ch, kind), if kind.world() { super::font::world_text(&ch.to_string()) } else { super::font::text(&ch.to_string()) }, kind.options())));
         let stale: Vec<String> = c.map.iter().filter(|(_, e)| frame - e.used > KEEP_FRAMES).map(|(k, _)| k.clone()).collect();
         let mut old: Vec<TextMeshRef> = stale.iter().filter_map(|k| c.map.remove(k)).map(|e| e.mesh).collect();
         let stale_g: Vec<(char, Glyph)> = c.glyphs.iter().filter(|(_, e)| frame - e.used > KEEP_FRAMES).map(|(k, _)| *k).collect();
