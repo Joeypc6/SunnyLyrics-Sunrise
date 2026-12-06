@@ -715,7 +715,7 @@ pub fn draw_corner(host: &dyn ClientHost, d: &mut dyn DrawContext, cfg: &Cfg, sn
     marquee(d, [text_x, y + 4.0, text_w, 12.0], title_w, since, &mut |d, tx| draw_line(d, &song.title, [tx, y + 6.0], 1.0, argb(theme::TEXT, a), true));
     let time = if song.duration_ms > 0 { format!("{} / {}", mmss(snap.position), mmss(song.duration_ms)) } else { mmss(snap.position) };
     let time = if snap.playing { time } else { format!("❚❚ {time}") };
-    let tw = d.text_width(&time) * 0.75;
+    let tw = line_width(&*d, &time) * 0.75;
     let by = match &snap.party {
         Some(p) if !p.is_host => format!("{} · {}", super::tr("sunnylyrics.hud.party", "Party"), p.host),
         _ => song.artist.clone(),
@@ -881,7 +881,7 @@ fn draw_compact(d: &mut dyn DrawContext, cfg: &Cfg, snap: &Snap) {
     if let Some(f) = fill
         && f > 0.0
     {
-        let pw = d.text_width(prefix) * s;
+        let pw = line_width(&*d, prefix) * s;
         let sung_w = (tw - pw) * f + 0.5;
         // Right to left: the game puts the "♪ " prefix at the right end and the line runs leftwards from it.
         let clip = if crate::logic::style::rtl(&text) { [x + 6.0 + tw - pw - sung_w, y, sung_w, h] } else { [x + 6.0 + pw, y, sung_w, h] };
