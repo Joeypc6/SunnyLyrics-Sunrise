@@ -2,24 +2,21 @@
 
 # Sunny Lyrics
 
-**0.1.1 alpha.3** targets Sunrise Dev `814d486`. The [published v0.1.0 download](https://github.com/Joeypc6/SunnyLyrics-Sunrise/releases/tag/v0.1.0) targets Dev `ba1f24e`.
+**0.1.1 alpha.4** targets Sunrise Dev `814d486`. The [published v0.1.0 download](https://github.com/Joeypc6/SunnyLyrics-Sunrise/releases/tag/v0.1.0) targets Dev `ba1f24e`.
 
 ![Arabic lyrics on the HUD with the karaoke fill and the same line floating in the world](docs/site/1-arabic.jpg)
 
 | Japanese lyrics | Turkish lyrics |
 | --- | --- |
-| ![Japanese lyrics on the HUD and floating in the world](docs/site/2-japanese.jpg) | ![Turkish lyrics displayed in a karaoke style](docs/site/3-turkish.jpg) |
+| ![Japanese lyrics in the Neon font on the HUD and floating in the world](docs/site/2-japanese.jpg) | ![Turkish lyrics in the Handwritten font and the Rainbow style](docs/site/3-turkish.jpg) |
 
-| Lyrics panel | HUD settings with preview cat coats |
+| Lyrics panel | Settings with a live preview |
 | --- | --- |
-| ![Now Playing panel with playback controls and lyric timing settings](docs/site/4-panel.jpg) | ![HUD settings with a cream cat and a black cat resting on the title bar in an unreleased development build](docs/site/5-hud-settings-preview.png) |
+| ![The Lyrics panel: now playing, controls, timing and the source](docs/site/4-panel.jpg) | ![The Display settings with the Space font and a live preview of Arabic lyrics](docs/site/5-settings.jpg) |
 
-The HUD settings screenshot shows an unreleased development preview of the new cat coats.
-
-| English HUD | English Scene | Cat interaction |
+| English on the HUD | English in the world | Cat interaction |
 | --- | --- | --- |
-| ![English karaoke highlights on the HUD beneath the Now Playing card](docs/site/6-english-hud.jpg) | ![English lyrics floating above the coast with karaoke highlights on the HUD](docs/site/7-english-scene.jpg) | ![The right panel cat turns its head after a click while a local song plays](docs/site/8-cat-reaction.png) |
-| 0.1.1 prerelease: English lyrics from a local file on the karaoke HUD. | 0.1.1 prerelease: English lyrics from a local file in Scene mode and on the HUD. | 0.1.1 prerelease: the right panel cat turns toward the player after a click. |
+| ![English karaoke lyrics on the HUD in the Space font](docs/site/6-english-hud.jpg) | ![English lyrics floating over the hills and on the HUD](docs/site/7-english-world.jpg) | ![The right panel cat turns its head after a click while a local song plays](docs/site/8-cat-reaction.png) |
 
 A Sunrise (Minecraft Java 26.3 in Rust) client mod: the synced lyrics of the song you're listening to, line by line,
 on your HUD and floating in the world around you.
@@ -27,7 +24,8 @@ on your HUD and floating in the world around you.
 - Finds the song through the system media controls (Windows; Linux with `playerctl`): Spotify, browsers, players.
 - Looks the lyrics up on [LRCLIB](https://lrclib.net) at runtime, or uses your own `.lrc` files in
   `config/sunnylyrics/lyrics/`. **It ships no lyrics** and keeps found ones in memory only.
-- Placements, switched with one button on the ; panel: the HUD, a karaoke strip, Follow me (a steady distance ahead at any speed), In the sky, Ring around me and Left where sung. World lines stay in open air in front of walls.
+- On the HUD (Ribbon, Card, Compact, Floating, Karaoke strip), in the world (Ahead or Sky: each new line goes where you can read it), or both; world text drawn smooth at any distance.
+- Ten lyric fonts with matching Arabic, Cyrillic, Japanese and Chinese fonts; styles Classic, Vibrant, Rainbow, Album colours and Scene; colours from the surroundings.
 - Settings in Options > Mods; keys ' (show/hide) and ; (Lyrics panel); a W guide page.
 
 ## Alpha verification

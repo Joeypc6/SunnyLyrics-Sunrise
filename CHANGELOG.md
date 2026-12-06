@@ -5,7 +5,7 @@
 For Sunrise Dev 814d486.
 
 - Smooth lyrics in the world: the mod draws its own text from distance fields, so lines stay sharp up close and far away.
-- Ten lyric fonts (Neon, Neon script, Arcade, Terminal, Pixel, Sign, Retro, Handwritten, Marker, Space), each with matching fonts for Arabic, Cyrillic, Japanese, Chinese and Korean.
+- Ten lyric fonts (Neon, Neon script, Arcade, Terminal, Pixel, Sign, Retro, Handwritten, Marker, Space), each with matching fonts for Arabic, Cyrillic, Japanese and Chinese.
 - Arabic letters are full size in every font, and right-to-left lines whose brackets were typed for the eye are repaired.
 - World lines come along when you fly up or down instead of sliding the other way.
 - Placements Ahead and Sky: each new line goes where you can read it and always fits the screen.
