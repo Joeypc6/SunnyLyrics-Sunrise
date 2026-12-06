@@ -655,4 +655,19 @@ mod tests {
         assert!(face(10, 'ب').is_some());
         assert!(face(10, 'Ж').is_some());
     }
+
+    /// The game's TTF provider maps chars with `codepoint_ids`, which gives each glyph to one codepoint only: a
+    /// codepoint sharing a glyph (Arabic isolated forms share the base letter's) would fall to another font, tiny.
+    #[test]
+    fn every_arabic_codepoint_has_its_own_glyph() {
+        for (name, bytes) in FILES {
+            let font = FontRef::try_from_slice(bytes).expect(name);
+            let listed: HashSet<char> = font.codepoint_ids().map(|(_, c)| c).collect();
+            for c in (0x0600..=0x06FF).chain(0xFE70..=0xFEFF).filter_map(char::from_u32) {
+                if font.glyph_id(c).0 != 0 {
+                    assert!(listed.contains(&c), "{name}: U+{:04X} shares a glyph", c as u32);
+                }
+            }
+        }
+    }
 }
