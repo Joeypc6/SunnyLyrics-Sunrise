@@ -2,7 +2,8 @@
 //! tools; without them the mod says so on its panel. On macOS the song comes from Spotify or Music (`mac.rs`).
 
 use super::{MediaError, NowPlaying, Response};
-use std::process::Command;
+use std::io::{self, BufWriter, Write};
+use std::process::{Command, Stdio};
 
 pub fn poll_media() -> Result<NowPlaying, MediaError> {
     if cfg!(target_os = "macos") {
@@ -47,18 +48,20 @@ pub fn poll_media() -> Result<NowPlaying, MediaError> {
 
 pub fn request(req: &super::Request) -> Result<Response, String> {
     let mut cmd = Command::new("curl");
-    cmd.args(["-sS", "-L", "--max-time", "8", "-X", req.method, "-D", "-", "-o", "-"]);
-    for (k, v) in &req.headers {
-        cmd.arg("-H").arg(format!("{k}: {v}"));
-    }
-    if let Some((kind, body)) = &req.body {
-        cmd.arg("-H").arg(format!("Content-Type: {kind}")).arg("--data-binary").arg(body);
-    } else if req.method != "GET" {
-        cmd.args(["-H", "Content-Length: 0"]);
-    }
-    let out = cmd.arg(&req.url).output().map_err(|_| "curl is not installed".to_string())?;
+    let mut child = cmd
+        .args(["-q", "-s", "-L", "--max-time", "8", "-D", "-", "-o", "-", "--config", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|error| format!("Could not start curl: {error}"))?;
+    // The temporary pipe closes before curl sends the request. Config and error
+    // output stay out of the process arguments, environment, and diagnostics.
+    let config_result = write_request_config(BufWriter::new(child.stdin.take().expect("piped curl stdin")), req);
+    let out = child.wait_with_output().map_err(|error| format!("Could not read curl response: {error}"))?;
+    config_result.map_err(|error| format!("Could not write curl request: {error}"))?;
     if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        return Err(format!("curl request failed ({})", out.status));
     }
     // `-D -` puts the headers first; with redirects, the last block counts.
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -73,6 +76,41 @@ pub fn request(req: &super::Request) -> Result<Response, String> {
         rest = &rest[end.0 + end.1..];
     }
     Ok(Response { status, body: rest.to_string(), retry_after })
+}
+
+fn write_request_config(mut input: impl Write, req: &super::Request) -> io::Result<()> {
+    fn option(input: &mut impl Write, name: &str, value: &str) -> io::Result<()> {
+        write!(input, "{name} = \"")?;
+        for character in value.chars() {
+            let escape = match character {
+                '\\' => "\\\\",
+                '"' => "\\\"",
+                '\t' => "\\t",
+                '\n' => "\\n",
+                '\r' => "\\r",
+                '\u{b}' => "\\v",
+                _ => {
+                    write!(input, "{character}")?;
+                    continue;
+                }
+            };
+            input.write_all(escape.as_bytes())?;
+        }
+        writeln!(input, "\"")
+    }
+
+    option(&mut input, "url", &req.url)?;
+    option(&mut input, "request", req.method)?;
+    for (key, value) in &req.headers {
+        option(&mut input, "header", &format!("{key}: {value}"))?;
+    }
+    if let Some((kind, body)) = &req.body {
+        option(&mut input, "header", &format!("Content-Type: {kind}"))?;
+        option(&mut input, "data-raw", body)?;
+    } else if req.method != "GET" {
+        option(&mut input, "header", "Content-Length: 0")?;
+    }
+    input.flush()
 }
 
 /// `playerctl previous`, `play-pause` or `next`.
