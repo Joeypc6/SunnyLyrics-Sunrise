@@ -142,6 +142,7 @@ impl Mod {
             return;
         }
         span("g.hud", || game::hud::draw(host, event.draw, &cfg, &snap));
+        game::bench::run(event.draw);
     }
 
     fn world(host: &dyn ClientHost, event: &mut SubmitCustomGeometryEvent<'_>) {
