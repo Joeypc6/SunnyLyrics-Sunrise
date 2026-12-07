@@ -76,7 +76,7 @@ pub fn parse(text: &str, now: i64) -> Result<NowPlaying, MediaError> {
 pub fn control(c: super::Control) {
     let Some(app) = LAST_APP.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
     if let Some(script) = control_script(&app, c) {
-        let _ = Command::new("osascript").args(["-e", &script]).output();
+        super::run_within(Command::new("osascript").args(["-e", &script]), super::CONTROL_LIMIT);
     }
 }
 

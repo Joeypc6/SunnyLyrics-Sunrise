@@ -153,7 +153,8 @@ pub fn message() -> Option<(&'static str, &'static str)> {
 
 /// The host typed a song: search Kopuz and play the first hit (the party follows the host's player).
 pub fn play_search(query: String) {
-    spawn(move || match search_and_play(&query, None) {
+    // On the one control thread: a co-host's requests reach this.
+    crate::platform::on_control_thread(move || match search_and_play(&query, None) {
         Some(_) => say("sunnylyrics.kopuz.playing", "Playing in Kopuz"),
         None if state().is_none() => say("sunnylyrics.kopuz.not_running", "Kopuz isn't running"),
         None => say("sunnylyrics.kopuz.no_match", "Kopuz found nothing for that"),
@@ -233,12 +234,12 @@ pub fn follow_party(party: Option<crate::spotify::PartyNow>) {
             f.started = Some((p.key.clone(), now));
             f.busy = true;
         });
-        let (title, artist, dur, start_at) = (p.title.clone(), p.artist.clone(), p.duration_ms, now - p.position_ms);
+        let (title, artist, dur, start_at) = (p.title.clone(), p.artist.clone(), p.duration_ms, now.saturating_sub(p.position_ms));
         spawn(move || {
             let query = format!("{} {}", crate::logic::names::clean_title(&title), crate::logic::names::clean_artist(&artist));
             match search_and_play(query.trim(), Some((&title, dur))) {
                 Some(_) => {
-                    let pos = crate::platform::now_ms() - start_at + rules::CALL_LEAD_MS;
+                    let pos = crate::platform::now_ms().saturating_sub(start_at).saturating_add(rules::CALL_LEAD_MS);
                     let _ = call("Seek", k::seek_request(pos.max(0) as u64));
                     say("sunnylyrics.kopuz.party_playing", "Kopuz plays the party song");
                 }
@@ -264,9 +265,9 @@ pub fn follow_party(party: Option<crate::spotify::PartyNow>) {
         command(if p.playing { "Play" } else { "Pause" });
     } else if p.playing && st.playing && rules::needs_seek(own_pos, p.position_ms, now, last_seek) {
         with(|f| f.last_seek = now);
-        let start_at = now - p.position_ms;
+        let start_at = now.saturating_sub(p.position_ms);
         spawn(move || {
-            let pos = crate::platform::now_ms() - start_at + rules::CALL_LEAD_MS;
+            let pos = crate::platform::now_ms().saturating_sub(start_at).saturating_add(rules::CALL_LEAD_MS);
             let _ = call("Seek", k::seek_request(pos.max(0) as u64));
         });
     }

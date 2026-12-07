@@ -15,6 +15,9 @@ pub struct Line {
 pub const GAP_AFTER_MS: i64 = 8000;
 /// Pauses shorter than this are kept as they are.
 pub const GAP_MIN_MS: i64 = 12000;
+/// Time tags and offsets beyond these belong to no song; bounding them keeps all later time arithmetic in range.
+const MAX_MINUTES: i64 = 100_000;
+const MAX_OFFSET_MS: i64 = 24 * 3600 * 1000;
 
 /// Insert an empty line where a line is followed by more than [`GAP_MIN_MS`] of music: [`GAP_AFTER_MS`] after it
 /// starts, or 1.5 s after its last word mark. Lines must be sorted.
@@ -28,11 +31,11 @@ pub fn add_gaps(lines: &mut Vec<Line>) {
             continue;
         }
         if let Some(n) = next
-            && n - line.time_ms > GAP_MIN_MS
+            && n.saturating_sub(line.time_ms) > GAP_MIN_MS
         {
             let end = match line.marks.last() {
-                Some(&(_, ms)) => (ms + 1500).min(line.time_ms + GAP_AFTER_MS),
-                None => line.time_ms + GAP_AFTER_MS,
+                Some(&(_, ms)) => ms.saturating_add(1500).min(line.time_ms.saturating_add(GAP_AFTER_MS)),
+                None => line.time_ms.saturating_add(GAP_AFTER_MS),
             };
             if end < n {
                 out.push(Line { time_ms: end, text: String::new(), marks: Vec::new() });
@@ -72,8 +75,8 @@ impl Lyrics {
             return Vec::new();
         }
         let lead = duration_ms / 20;
-        let step = duration_ms * 9 / 10 / lines.len() as i64;
-        lines.iter().enumerate().map(|(k, t)| Line { time_ms: lead + k as i64 * step, text: t.trim().to_string(), marks: Vec::new() }).collect()
+        let step = duration_ms.saturating_mul(9) / 10 / lines.len() as i64;
+        lines.iter().enumerate().map(|(k, t)| Line { time_ms: lead.saturating_add((k as i64).saturating_mul(step)), text: t.trim().to_string(), marks: Vec::new() }).collect()
     }
 }
 
@@ -92,7 +95,7 @@ fn parse_time(s: &str) -> Option<i64> {
         None => (rest, ""),
     };
     let sec: i64 = sec.trim().parse().ok()?;
-    if !(0..60).contains(&sec) || m < 0 {
+    if !(0..60).contains(&sec) || !(0..=MAX_MINUTES).contains(&m) {
         return None;
     }
     let frac = frac.trim();
@@ -206,7 +209,7 @@ pub fn parse(src: &str) -> Lyrics {
         let (times, heads, rest) = split_tags(raw);
         for (k, v) in heads {
             match k.as_str() {
-                "offset" => offset = v.trim_start_matches('+').parse().unwrap_or(0),
+                "offset" => offset = v.trim_start_matches('+').parse::<i64>().unwrap_or(0).clamp(-MAX_OFFSET_MS, MAX_OFFSET_MS),
                 "ar" => ly.artist = Some(v),
                 "ti" => ly.title = Some(v),
                 "al" => ly.album = Some(v),
@@ -246,6 +249,24 @@ pub fn parse(src: &str) -> Lyrics {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn t_sec_extreme_times() {
+        // Times no song has are dropped, offsets no song needs are bounded.
+        let big = format!("[{}:00]a\n[00:01.00]<{}:00>b\n", i64::MAX, i64::MAX);
+        assert_eq!(parse(&big).lines.len(), 1);
+        for offset in [i64::MIN, i64::MIN + 1, -1, 0, 1, i64::MAX - 1, i64::MAX] {
+            let mut l = parse(&format!("[offset:{offset}]\n[00:00.00]<00:00.00>a\n[100000:59.999]b")).lines;
+            assert_eq!(l.len(), 2);
+            add_gaps(&mut l);
+        }
+        let plain: Vec<String> = (0..50).map(|i| format!("l{i}")).collect();
+        let mut spread = Lyrics::spread_plain(&plain, i64::MAX);
+        add_gaps(&mut spread);
+        assert!(spread.iter().all(|l| l.time_ms >= 0));
+        let mut far = vec![Line { time_ms: i64::MIN, text: "a".into(), marks: vec![(0, i64::MAX)] }, Line { time_ms: i64::MAX, text: "b".into(), marks: vec![] }];
+        add_gaps(&mut far);
+    }
 
     #[test]
     fn t_lrc_1_basic() {

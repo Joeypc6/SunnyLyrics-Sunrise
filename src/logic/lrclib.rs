@@ -25,7 +25,7 @@ pub fn encode(s: &str) -> String {
 
 /// `/api/get` for an exact match (needs the duration).
 pub fn get_url(title: &str, artist: &str, album: &str, duration_ms: i64) -> String {
-    let secs = (duration_ms + 500) / 1000;
+    let secs = duration_ms.saturating_add(500) / 1000;
     let mut u = format!("{BASE}/get?track_name={}&artist_name={}", encode(title), encode(artist));
     if !album.is_empty() {
         u.push_str(&format!("&album_name={}", encode(album)));
@@ -145,6 +145,14 @@ fn pick_within(items: Vec<Value>, duration_ms: i64, shorter_by: f64) -> Found {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn t_sec_extreme_duration() {
+        for n in [i64::MIN, -1, 0, i64::MAX] {
+            let _ = get_url("t", "a", "", n);
+            let _ = pick_search("[]", n);
+        }
+    }
 
     #[test]
     fn t_lib_1_url() {

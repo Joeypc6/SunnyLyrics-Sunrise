@@ -51,6 +51,42 @@ pub enum PartyControl {
     Play(String),
 }
 
+/// At least this long between two co-host requests done on the host's player.
+pub const CONTROL_GAP_MS: i64 = 300;
+
+/// Co-hosts' requests waiting on the host's client: one slot, so the latest wins however many arrive, and a cooldown
+/// between the ones done.
+#[derive(Debug, Default)]
+pub struct ControlSlot {
+    next: Option<(PartyControl, String)>,
+    last_ms: Option<i64>,
+}
+
+impl ControlSlot {
+    pub const fn new() -> Self {
+        ControlSlot { next: None, last_ms: None }
+    }
+
+    /// A request from `from` replaces the one waiting.
+    pub fn offer(&mut self, cmd: PartyControl, from: String) {
+        self.next = Some((cmd, from));
+    }
+
+    /// The request to do now, if one waits and the cooldown has passed.
+    pub fn take(&mut self, now_ms: i64) -> Option<(PartyControl, String)> {
+        if self.last_ms.is_some_and(|t| (0..CONTROL_GAP_MS).contains(&now_ms.saturating_sub(t))) {
+            return None;
+        }
+        let next = self.next.take()?;
+        self.last_ms = Some(now_ms);
+        Some(next)
+    }
+
+    pub fn clear(&mut self) {
+        self.next = None;
+    }
+}
+
 /// One member as the host and co-hosts see them: (id, name, co-host).
 pub type Member = (u128, String, bool);
 
@@ -146,9 +182,12 @@ impl Reader<'_> {
     fn f32(&mut self) -> Option<f32> {
         self.take(4).map(|b| f32::from_le_bytes(b.try_into().unwrap_or([0; 4])))
     }
+    /// A string of at most `MAX_STR` characters, whatever the packet claims.
     fn str(&mut self) -> Option<String> {
         let n = self.u16()? as usize;
-        Some(String::from_utf8_lossy(self.take(n)?).into_owned())
+        let b = self.take(n)?;
+        // That many characters never need more than four bytes each.
+        Some(cut(&String::from_utf8_lossy(&b[..b.len().min(MAX_STR * 4)])))
     }
     fn control(&mut self) -> Option<PartyControl> {
         Some(match self.u8()? {
@@ -162,7 +201,7 @@ impl Reader<'_> {
     }
 
     fn song(&mut self) -> Option<SongState> {
-        Some(SongState {
+        let song = SongState {
             title: self.str()?,
             artist: self.str()?,
             album: self.str()?,
@@ -170,7 +209,8 @@ impl Reader<'_> {
             position_ms: self.i64()?,
             playing: self.u8()? != 0,
             rate: self.f32()?,
-        })
+        };
+        Some(song.sanitize())
     }
 }
 
@@ -291,8 +331,9 @@ impl ToClient {
             13 => ToClient::Ended,
             14 => ToClient::Refused { reason: r.u8()?, host: r.str()? },
             15 => {
-                let n = r.u16()? as usize;
-                let mut list = Vec::with_capacity(n.min(MAX_LISTED));
+                // Any beyond what a server sends are left unread.
+                let n = (r.u16()? as usize).min(MAX_LISTED);
+                let mut list = Vec::with_capacity(n);
                 for _ in 0..n {
                     list.push(PartyInfo { host: r.u128()?, host_name: r.str()?, title: r.str()?, artist: r.str()?, listeners: r.u16()?, playing: r.u8()? != 0 });
                 }
@@ -319,16 +360,18 @@ fn cut(s: &str) -> String {
     s.chars().take(MAX_STR).collect()
 }
 
-/// Server-only trust (spec 04 "The server"): every field within its limits.
-pub fn sanitize(s: SongState) -> SongState {
-    SongState {
-        title: cut(&s.title),
-        artist: cut(&s.artist),
-        album: cut(&s.album),
-        duration_ms: s.duration_ms.clamp(0, MAX_MS),
-        position_ms: s.position_ms.clamp(0, MAX_MS),
-        playing: s.playing,
-        rate: if s.rate.is_finite() { s.rate.clamp(0.25, 4.0) } else { 1.0 },
+impl SongState {
+    /// Every field within its limits (spec 04 "The server"). Both sides do this to what arrives.
+    pub fn sanitize(self) -> SongState {
+        SongState {
+            title: cut(&self.title),
+            artist: cut(&self.artist),
+            album: cut(&self.album),
+            duration_ms: self.duration_ms.clamp(0, MAX_MS),
+            position_ms: self.position_ms.clamp(0, MAX_MS),
+            playing: self.playing,
+            rate: if self.rate.is_finite() { self.rate.clamp(0.25, 4.0) } else { 1.0 },
+        }
     }
 }
 
@@ -552,7 +595,7 @@ impl Server {
             }
             ToServer::State(song) => {
                 if let Some(p) = self.parties.iter_mut().find(|p| p.host == from) {
-                    let song = sanitize(song);
+                    let song = song.sanitize();
                     // The list shows the song and whether it plays: send it again only when those change.
                     list_changed = p.last.as_ref().is_none_or(|l| l.title != song.title || l.artist != song.artist || l.playing != song.playing);
                     p.last = Some(song);
@@ -588,12 +631,148 @@ impl Server {
 
 /// Spec 04 "Members' timing": the member's own player counts when it plays the party's song.
 pub fn same_song(own_key: &str, own_duration_ms: i64, party_key: &str, party_duration_ms: i64) -> bool {
-    own_key == party_key && (own_duration_ms == 0 || party_duration_ms == 0 || (own_duration_ms - party_duration_ms).abs() <= 2000)
+    own_key == party_key && (own_duration_ms == 0 || party_duration_ms == 0 || own_duration_ms.abs_diff(party_duration_ms) <= 2000)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---- Hostile packets: nothing panics, nothing grows without bound ----
+
+    fn raw_str(b: &mut Vec<u8>, s: &[u8]) {
+        b.extend_from_slice(&(s.len() as u16).to_le_bytes());
+        b.extend_from_slice(s);
+    }
+
+    /// A song as a hostile server writes it: nothing cut or clamped.
+    fn raw_song(b: &mut Vec<u8>, text: &[u8], duration: i64, position: i64, rate: f32) {
+        for _ in 0..3 {
+            raw_str(b, text);
+        }
+        b.extend_from_slice(&duration.to_le_bytes());
+        b.extend_from_slice(&position.to_le_bytes());
+        b.push(1);
+        b.extend_from_slice(&rate.to_le_bytes());
+    }
+
+    #[test]
+    fn t_sec_lists_are_clamped() {
+        let one = |b: &mut Vec<u8>| {
+            b.extend_from_slice(&7u128.to_le_bytes());
+            for _ in 0..3 {
+                raw_str(b, b"x");
+            }
+            b.extend_from_slice(&1u16.to_le_bytes());
+            b.push(1);
+        };
+        let mut b = vec![15];
+        b.extend_from_slice(&u16::MAX.to_le_bytes());
+        for _ in 0..u16::MAX {
+            one(&mut b);
+        }
+        let Some(ToClient::List(l)) = ToClient::decode(&b) else { panic!("decode") };
+        assert_eq!(l.len(), MAX_LISTED);
+        assert!(l.capacity() <= MAX_LISTED);
+        let mut b = vec![16];
+        b.extend_from_slice(&u16::MAX.to_le_bytes());
+        for _ in 0..u16::MAX {
+            b.extend_from_slice(&7u128.to_le_bytes());
+            raw_str(&mut b, b"x");
+            b.push(0);
+        }
+        let Some(ToClient::Members(m)) = ToClient::decode(&b) else { panic!("decode") };
+        assert_eq!(m.len(), MAX_MEMBERS_SENT);
+        // A count of all ones with nothing behind it.
+        for tag in [15, 16] {
+            assert_eq!(ToClient::decode(&[tag, 0xFF, 0xFF, 0xFF, 0xFF]), None);
+        }
+    }
+
+    #[test]
+    fn t_sec_strings_are_cut() {
+        let long = vec![b'a'; u16::MAX as usize];
+        let junk = vec![0xFF; u16::MAX as usize];
+        let wide = "\u{1F600}".repeat(10_000);
+        let short = |s: &str| assert!(s.chars().count() <= MAX_STR, "{}", s.len());
+        for text in [&long[..], &junk[..], wide.as_bytes()] {
+            let mut b = vec![10];
+            raw_str(&mut b, text);
+            let Some(ToClient::Invite { host }) = ToClient::decode(&b) else { panic!("decode") };
+            short(&host);
+            assert_eq!(host.chars().count(), MAX_STR);
+            let mut b = vec![12];
+            raw_str(&mut b, text);
+            b.extend_from_slice(&3u16.to_le_bytes());
+            raw_song(&mut b, text, 1000, 0, 1.0);
+            let Some(ToClient::State { host, song, .. }) = ToClient::decode(&b) else { panic!("decode") };
+            for s in [&host, &song.title, &song.artist, &song.album] {
+                short(s);
+            }
+            let mut b = vec![18, 5];
+            raw_str(&mut b, text);
+            raw_str(&mut b, text);
+            let Some(ToClient::Control { cmd: PartyControl::Play(q), from }) = ToClient::decode(&b) else { panic!("decode") };
+            short(&q);
+            short(&from);
+        }
+    }
+
+    #[test]
+    fn t_sec_numbers_are_clamped() {
+        for n in [i64::MIN, i64::MIN + 1, -1, 0, 1, i64::MAX - 1, i64::MAX] {
+            for rate in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX, 0.0, -1.0] {
+                let mut b = vec![12];
+                raw_str(&mut b, b"h");
+                b.extend_from_slice(&u16::MAX.to_le_bytes());
+                raw_song(&mut b, b"t", n, n, rate);
+                let Some(ToClient::State { song, .. }) = ToClient::decode(&b) else { panic!("decode") };
+                assert!((0..=MAX_MS).contains(&song.duration_ms), "{}", song.duration_ms);
+                assert!((0..=MAX_MS).contains(&song.position_ms), "{}", song.position_ms);
+                assert!((0.25..=4.0).contains(&song.rate), "{}", song.rate);
+            }
+            let mut b = vec![18, 4];
+            b.extend_from_slice(&n.to_le_bytes());
+            raw_str(&mut b, b"x");
+            let Some(ToClient::Control { cmd: PartyControl::SeekBy(ms), .. }) = ToClient::decode(&b) else { panic!("decode") };
+            assert!((-600_000..=600_000).contains(&ms));
+            for other in [i64::MIN, i64::MIN + 1, -1, 0, 1, i64::MAX - 1, i64::MAX] {
+                let _ = same_song("a", n, "a", other);
+            }
+        }
+    }
+
+    #[test]
+    fn t_sec_truncated_and_junk_packets() {
+        let mut state = vec![12];
+        raw_str(&mut state, b"host");
+        state.extend_from_slice(&3u16.to_le_bytes());
+        raw_song(&mut state, b"title", i64::MAX, i64::MIN, f32::NAN);
+        let info = PartyInfo { host: 1, host_name: "h".into(), title: "t".into(), artist: "a".into(), listeners: 1, playing: true };
+        let all = [
+            state,
+            ToClient::List(vec![info; 3]).encode(),
+            ToClient::Members(vec![(1, "m".into(), true); 3]).encode(),
+            ToClient::Control { cmd: PartyControl::Play("q".into()), from: "f".into() }.encode(),
+            ToClient::Refused { reason: 1, host: "h".into() }.encode(),
+        ];
+        for b in all {
+            for n in 0..b.len() {
+                assert_eq!(ToClient::decode(&b[..n]), None, "cut at {n}");
+            }
+            assert!(ToClient::decode(&b).is_some());
+        }
+        for tag in 0..=255u8 {
+            for fill in [0x00, 0x01, 0x7F, 0xFF] {
+                for len in [0, 1, 2, 17, 64, 1000] {
+                    let mut b = vec![tag];
+                    b.resize(1 + len, fill);
+                    let _ = ToClient::decode(&b);
+                    let _ = ToServer::decode(&b);
+                }
+            }
+        }
+    }
 
     fn song(t: &str) -> SongState {
         SongState { title: t.into(), artist: "A".into(), album: "".into(), duration_ms: 200_000, position_ms: 5000, playing: true, rate: 1.0 }
@@ -684,11 +863,11 @@ mod tests {
 
     #[test]
     fn t_pty_5_sanitize() {
-        let s = sanitize(SongState { title: "a".repeat(500), position_ms: -5, rate: 9.0, ..song("") });
+        let s = SongState { title: "a".repeat(500), position_ms: -5, rate: 9.0, ..song("") }.sanitize();
         assert_eq!(s.title.chars().count(), MAX_STR);
         assert_eq!(s.rate, 4.0);
         assert_eq!(s.position_ms, 0);
-        assert_eq!(sanitize(SongState { rate: f32::NAN, ..song("") }).rate, 1.0);
+        assert_eq!(SongState { rate: f32::NAN, ..song("") }.sanitize().rate, 1.0);
     }
 
     #[test]
@@ -727,6 +906,37 @@ mod tests {
         assert!(same_song("a|b|100", 200_000, "a|b|100", 201_500));
         assert!(!same_song("a|b|100", 200_000, "a|b|100", 205_000));
         assert!(!same_song("a|c|100", 200_000, "a|b|100", 200_000));
+    }
+
+    /// A hostile server's burst of Control packets: one slot, one thread, one control per cooldown.
+    #[test]
+    fn t_sec_control_burst() {
+        use crate::logic::worker::Worker;
+        use std::sync::mpsc;
+        let (done, got) = mpsc::channel();
+        let worker = Worker::new("t-control", 4, move |c: PartyControl| {
+            let _ = done.send((c, std::thread::current().id()));
+        });
+        let mut slot = ControlSlot::new();
+        // 10 000 packets inside one cooldown, a client tick after each.
+        for i in 0..10_000 {
+            let packet = ToClient::Control { cmd: PartyControl::SeekBy(i), from: "x".into() }.encode();
+            let Some(ToClient::Control { cmd, from }) = ToClient::decode(&packet) else { panic!("decode") };
+            slot.offer(cmd, from);
+            if i == 0 {
+                worker.push(slot.take(1000).unwrap().0);
+            } else {
+                assert!(slot.take(1000 + i % CONTROL_GAP_MS).is_none());
+            }
+        }
+        // After the cooldown only the latest is left.
+        worker.push(slot.take(1000 + CONTROL_GAP_MS).unwrap().0);
+        assert!(slot.take(1000 + 10 * CONTROL_GAP_MS).is_none());
+        let a = got.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        let b = got.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert_eq!((a.0, b.0), (PartyControl::SeekBy(0), PartyControl::SeekBy(9999)));
+        assert_eq!(a.1, b.1);
+        assert!(got.recv_timeout(std::time::Duration::from_millis(100)).is_err());
     }
 
     #[test]

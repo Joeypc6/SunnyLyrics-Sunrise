@@ -182,7 +182,7 @@ pub fn pick_hit(hits: &[Hit], title: &str, duration_ms: i64, loose: bool) -> Opt
         if crate::logic::names::key(&crate::logic::names::clean_title(&h.title)) != want {
             continue;
         }
-        let off = if duration_ms > 0 && h.duration_ms > 0 { (h.duration_ms as i64 - duration_ms).abs() } else { 0 };
+        let off = if duration_ms > 0 && h.duration_ms > 0 { (h.duration_ms as i64).saturating_sub(duration_ms).saturating_abs() } else { 0 };
         if off > 3000 {
             continue;
         }
@@ -419,6 +419,16 @@ pub fn is_kopuz_app(app: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn t_sec_extreme_hit_lengths() {
+        for n in [0, 1, i64::MAX as u64, u64::MAX] {
+            let hits = [Hit { key: "k".into(), title: "t".into(), duration_ms: n, ..Hit::default() }];
+            for d in [i64::MIN, i64::MIN + 1, -1, 0, 1, i64::MAX - 1, i64::MAX] {
+                let _ = pick_hit(&hits, "t", d, false);
+            }
+        }
+    }
 
     fn put_field(out: &mut Vec<u8>, field: u32, wire: u8, payload: &[u8]) {
         put_varint(out, ((field << 3) | wire as u32) as u64);

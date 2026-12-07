@@ -123,7 +123,7 @@ impl IPayloadHandler for ClientIn {
             ToClient::Control { cmd, from } => {
                 // A co-host's request: our own player does it, as if we'd pressed the button.
                 if engine::is_host() {
-                    CONTROLS.lock().unwrap_or_else(|e| e.into_inner()).push((cmd, from));
+                    CONTROLS.lock().unwrap_or_else(|e| e.into_inner()).offer(cmd, from);
                 }
                 return Ok(());
             }
@@ -158,29 +158,28 @@ pub fn send(host: &mut dyn ClientHost, msg: ToServer) {
     let _ = host.send_payload_to_server(&PayloadId(party::C2S.into()), PayloadBytes(msg.encode()));
 }
 
-/// Co-hosts' requests waiting for the client tick (which has a mutable host): (what, who).
-static CONTROLS: Mutex<Vec<(party::PartyControl, String)>> = Mutex::new(Vec::new());
+/// Co-hosts' requests waiting for the client tick (which has a mutable host): the latest one only.
+static CONTROLS: Mutex<party::ControlSlot> = Mutex::new(party::ControlSlot::new());
 
-/// Client tick: do the co-hosts' requests on our player.
+/// Client tick: do the co-hosts' latest request on our player, at most one per cooldown.
 fn run_controls(host: &mut dyn ClientHost) {
-    let todo = std::mem::take(&mut *CONTROLS.lock().unwrap_or_else(|e| e.into_inner()));
-    for (cmd, from) in todo {
-        use crate::platform::Control;
-        let what = match cmd {
-            party::PartyControl::Previous => Some(Control::Previous),
-            party::PartyControl::PlayPause => Some(Control::PlayPause),
-            party::PartyControl::Next => Some(Control::Next),
-            party::PartyControl::SeekBy(ms) => Some(Control::SeekBy(ms)),
-            party::PartyControl::Play(q) => {
-                super::panel::play_for_party(q);
-                None
-            }
-        };
-        if let Some(c) = what {
-            crate::platform::control(c);
+    let todo = CONTROLS.lock().unwrap_or_else(|e| e.into_inner()).take(crate::platform::now_ms());
+    let Some((cmd, from)) = todo else { return };
+    use crate::platform::Control;
+    let what = match cmd {
+        party::PartyControl::Previous => Some(Control::Previous),
+        party::PartyControl::PlayPause => Some(Control::PlayPause),
+        party::PartyControl::Next => Some(Control::Next),
+        party::PartyControl::SeekBy(ms) => Some(Control::SeekBy(ms)),
+        party::PartyControl::Play(q) => {
+            super::panel::play_for_party(q);
+            None
         }
-        let _ = host.set_overlay_message(Text::literal(tr("sunnylyrics.party.controlled", "%s changed the music").replace("%s", &from)), false);
+    };
+    if let Some(c) = what {
+        crate::platform::control(c);
     }
+    let _ = host.set_overlay_message(Text::literal(tr("sunnylyrics.party.controlled", "%s changed the music").replace("%s", &from)), false);
 }
 
 /// A party control from this player: done on our own player when we host, sent to the host when we're a co-host.
@@ -231,6 +230,7 @@ pub fn client_tick(host: &mut dyn ClientHost, offset_ms: i64) {
 
 /// Leaving a server: forget the party on this client.
 pub fn logging_out() {
+    CONTROLS.lock().unwrap_or_else(|e| e.into_inner()).clear();
     engine::party_reset();
     LAST_SENT.lock().unwrap_or_else(|e| e.into_inner()).take();
 }

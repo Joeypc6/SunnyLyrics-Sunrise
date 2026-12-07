@@ -18,6 +18,7 @@ pub mod party;
 pub mod perf;
 pub mod spotify;
 pub mod style;
+pub mod worker;
 
 /// Ease-out cubic, 0..1.
 pub fn ease_out(t: f32) -> f32 {

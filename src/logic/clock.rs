@@ -17,7 +17,7 @@ impl Sample {
     pub fn predict(&self, now: i64) -> i64 {
         let mut p = self.position_ms;
         if self.playing {
-            p += ((now - self.sampled_at).max(0) as f64 * self.rate) as i64;
+            p = p.saturating_add((now.saturating_sub(self.sampled_at).max(0) as f64 * self.rate) as i64);
         }
         if self.duration_ms > 0 {
             p = p.min(self.duration_ms);
@@ -63,7 +63,7 @@ impl Clock {
         }
         let mut p = self.base;
         if self.playing {
-            p += ((now - self.at).max(0) as f64 * self.rate) as i64;
+            p = p.saturating_add((now.saturating_sub(self.at).max(0) as f64 * self.rate) as i64);
         }
         if self.duration > 0 {
             p = p.min(self.duration);
@@ -85,10 +85,10 @@ impl Clock {
         let ours = self.position(now);
         let state_changed = self.playing != s.playing || (self.rate - s.rate).abs() > 1e-6;
         self.duration = s.duration_ms;
-        let diff = predicted - ours;
-        let result = if diff.abs() > SEEK_MS || diff < -SNAP_MS {
+        let diff = predicted.saturating_sub(ours);
+        let result = if diff.saturating_abs() > SEEK_MS || diff < -SNAP_MS {
             Update::Seek
-        } else if diff.abs() > SNAP_MS {
+        } else if diff.saturating_abs() > SNAP_MS {
             Update::Snapped
         } else {
             Update::Kept
@@ -99,8 +99,8 @@ impl Clock {
             self.at = now;
             self.playing = s.playing;
             self.rate = s.rate;
-        } else if self.playing && diff.abs() > SLEW_MIN_MS {
-            self.base = ours + diff / 4;
+        } else if self.playing && diff.saturating_abs() > SLEW_MIN_MS {
+            self.base = ours.saturating_add(diff / 4);
             self.at = now;
         }
         result
@@ -120,6 +120,25 @@ impl Clock {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn t_sec_extreme_samples() {
+        for n in [i64::MIN, i64::MIN + 1, -1, 0, 1, i64::MAX - 1, i64::MAX] {
+            for rate in [1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                for at in [i64::MIN, i64::MIN + 1, -1, 0, 1, i64::MAX - 1, i64::MAX] {
+                    let s = Sample { position_ms: n, sampled_at: at, playing: true, rate, duration_ms: n };
+                    let mut c = Clock::default();
+                    for now in [i64::MIN, i64::MIN + 1, -1, 0, 1, i64::MAX - 1, i64::MAX] {
+                        assert!(s.predict(now) >= 0);
+                        c.update(&s, now);
+                        c.update(&Sample { position_ms: at, ..s }, now);
+                        assert!(c.position(now) >= 0);
+                        c.resync(&s, now);
+                    }
+                }
+            }
+        }
+    }
 
     fn s(pos: i64, at: i64, playing: bool) -> Sample {
         Sample { position_ms: pos, sampled_at: at, playing, rate: 1.0, duration_ms: 0 }
