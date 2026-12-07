@@ -3,6 +3,7 @@
 pub mod ambient;
 pub mod font;
 pub mod art;
+pub mod card;
 pub mod cats;
 pub mod defer;
 pub mod hud;
@@ -219,7 +220,11 @@ pub fn client_tick(host: &mut dyn ClientHost) {
     }
     crate::engine::tick(&cfg.engine);
     world::riding_tick(&*host);
-    art::tick(host, &crate::engine::snap(cfg.engine.offset_ms));
+    let snap = crate::engine::snap(cfg.engine.offset_ms);
+    art::tick(host, &snap);
+    if cfg.corner != settings::Corner::Off && snap.song.is_some() {
+        card::tick(host, card::key(art::ready(&snap), &hud::card_palette(&cfg, &snap)));
+    }
     sdf::tick(host);
     crate::engine::set_word_offset(cfg.word_offset);
     party::client_tick(host, cfg.engine.offset_ms);

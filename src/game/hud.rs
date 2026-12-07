@@ -961,8 +961,8 @@ fn draw_batch(d: &mut dyn DrawContext, cfg: &Cfg, items: &[GItem], chars: &[char
 
 // ---- Spec 09: the now-playing toast, the Card and Compact layouts ----
 
-const TOAST_W: f32 = 176.0;
-const TOAST_H: f32 = 40.0;
+pub(super) const TOAST_W: f32 = 176.0;
+pub(super) const TOAST_H: f32 = 40.0;
 const TOAST_IN: f32 = 250.0;
 const TOAST_STAY: f32 = 5000.0;
 
@@ -1031,7 +1031,7 @@ pub fn marquee(d: &mut dyn DrawContext, [x, y, w, h]: [f32; 4], width: f32, sinc
 }
 
 /// The album palette (or Vibrant) as three diagonal bands in a `size` square.
-fn swatch(d: &mut dyn DrawContext, x: f32, y: f32, size: f32, pal: &[u32; 3], alpha: f32) {
+pub(super) fn swatch(d: &mut dyn DrawContext, x: f32, y: f32, size: f32, pal: &[u32; 3], alpha: f32) {
     let n = size as i32;
     let (b1, b2) = (2.0 * size / 3.0, 4.0 * size / 3.0);
     // Opaque: the last band fills the square and the first two are laid over it (a third fewer fills, the same
@@ -1089,7 +1089,7 @@ fn progress(snap: &Snap) -> Option<f32> {
     (dur > 0).then(|| super::bar_progress(snap.epoch, (snap.position as f32 / dur as f32).clamp(0.0, 1.0)))
 }
 
-fn card_palette(cfg: &Cfg, snap: &Snap) -> [u32; 3] {
+pub(super) fn card_palette(cfg: &Cfg, snap: &Snap) -> [u32; 3] {
     match cfg.style {
         Style::Classic => [hl(cfg), style::lighten(hl(cfg), 0.3), style::darken(hl(cfg), 0.4)],
         _ => snap.palette.unwrap_or(style::VIBRANT),
@@ -1160,10 +1160,15 @@ pub fn draw_corner(host: &dyn ClientHost, d: &mut dyn DrawContext, cfg: &Cfg, sn
     let y = 6.0;
     let a = shown.clamp(0.0, 1.0);
     let pal = card_palette(cfg, snap);
-    crate::span("c.card", || theme::card(d, [x, y, TOAST_W, TOAST_H], a));
+    // Fully shown: the backdrop (and the swatch, with no cover) is one blit of the baked texture.
+    let has_cover = super::art::ready(snap);
+    let baked = theme::argb(0, a) >> 24 == 255 && crate::span("c.card", || super::card::draw(d, super::card::key(has_cover, &pal), [x, y]));
+    if !baked {
+        crate::span("c.card", || theme::card(d, [x, y, TOAST_W, TOAST_H], a));
+    }
     let cover = [x + 4.0, y + 4.0, TOAST_H - 8.0, TOAST_H - 8.0];
     crate::span("c.cover", || {
-        if !super::art::draw(d, snap, cover, a) {
+        if (has_cover || !baked) && !super::art::draw(d, snap, cover, a) {
             swatch(d, cover[0], cover[1], cover[2], &pal, a);
         }
     });

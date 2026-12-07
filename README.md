@@ -2,7 +2,7 @@
 
 # Sunny Lyrics
 
-**0.1.3** targets Sunrise Dev `814d486`. The [published v0.1.0 download](https://github.com/Joeypc6/SunnyLyrics-Sunrise/releases/tag/v0.1.0) targets Dev `ba1f24e`.
+**0.1.4** targets Sunrise Dev `814d486`. The [published v0.1.0 download](https://github.com/Joeypc6/SunnyLyrics-Sunrise/releases/tag/v0.1.0) targets Dev `ba1f24e`.
 
 ![Arabic lyrics on the HUD with the karaoke fill and the same line floating in the world](docs/site/1-arabic.jpg)
 

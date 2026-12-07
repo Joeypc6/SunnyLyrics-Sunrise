@@ -371,7 +371,8 @@ impl Hooks for Mod {
     }
 
     /// Leaving the game: stop the poller and forget the cache (spec 01 "Cache").
-    fn client_stopping(&self, _host: &mut dyn ClientHost, _event: &mut ClientStoppingEvent) {
+    fn client_stopping(&self, host: &mut dyn ClientHost, _event: &mut ClientStoppingEvent) {
+        game::card::release(host);
         engine::shutdown();
     }
 }

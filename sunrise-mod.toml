@@ -1,6 +1,6 @@
 id = "sunnylyrics"
 name = "Sunny Lyrics"
-version = "0.1.3"
+version = "0.1.4"
 description = "Shows the synced lyrics of the song you're listening to, line by line, on your HUD and floating in the world around you. Finds the song through your system's media controls (Spotify, browsers, players) and its lyrics on LRCLIB or in your own .lrc files. Ships no lyrics."
 authors = ["Joeypc6"]
 license = "LicenseRef-PolyForm-Shield-1.0.0-Sunrise"
