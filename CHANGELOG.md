@@ -5,6 +5,7 @@
 For Sunrise Dev 814d486.
 
 - Performance: the now-playing card's background and colour swatch are drawn from one cached picture instead of dozens of fills. Above GUI scale 1, the swatch's slanted band edges can sit a pixel differently.
+- Listening parties: hardened against malformed or flooding packets from other players (bounded queues, one worker thread, safe number handling); GNU Unifont credit added.
 
 ## 0.1.3 (2026-12-07)
 
