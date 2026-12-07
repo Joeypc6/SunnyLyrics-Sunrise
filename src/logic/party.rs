@@ -51,11 +51,14 @@ pub enum PartyControl {
     Play(String),
 }
 
+/// The farthest one seek request moves.
+pub const MAX_SEEK_MS: i64 = 600_000;
+
 /// At least this long between two co-host requests done on the host's player.
 pub const CONTROL_GAP_MS: i64 = 300;
 
-/// Co-hosts' requests waiting on the host's client: one slot, so the latest wins however many arrive, and a cooldown
-/// between the ones done.
+/// Co-hosts' requests waiting on the host's client: one slot, so the latest wins however many arrive (seeks add up),
+/// and a cooldown between the ones done.
 #[derive(Debug, Default)]
 pub struct ControlSlot {
     next: Option<(PartyControl, String)>,
@@ -67,8 +70,12 @@ impl ControlSlot {
         ControlSlot { next: None, last_ms: None }
     }
 
-    /// A request from `from` replaces the one waiting.
+    /// A request from `from` replaces the one waiting; a seek on top of a waiting seek moves by both.
     pub fn offer(&mut self, cmd: PartyControl, from: String) {
+        let cmd = match (&self.next, cmd) {
+            (Some((PartyControl::SeekBy(waiting), _)), PartyControl::SeekBy(more)) => PartyControl::SeekBy(waiting.saturating_add(more).clamp(-MAX_SEEK_MS, MAX_SEEK_MS)),
+            (_, cmd) => cmd,
+        };
         self.next = Some((cmd, from));
     }
 
@@ -128,7 +135,7 @@ fn put_control(b: &mut Vec<u8>, c: &PartyControl) {
         PartyControl::Next => b.push(3),
         PartyControl::SeekBy(ms) => {
             b.push(4);
-            b.extend_from_slice(&ms.clamp(&-600_000, &600_000).to_le_bytes());
+            b.extend_from_slice(&ms.clamp(&-MAX_SEEK_MS, &MAX_SEEK_MS).to_le_bytes());
         }
         PartyControl::Play(q) => {
             b.push(5);
@@ -194,7 +201,7 @@ impl Reader<'_> {
             1 => PartyControl::Previous,
             2 => PartyControl::PlayPause,
             3 => PartyControl::Next,
-            4 => PartyControl::SeekBy(self.i64()?.clamp(-600_000, 600_000)),
+            4 => PartyControl::SeekBy(self.i64()?.clamp(-MAX_SEEK_MS, MAX_SEEK_MS)),
             5 => PartyControl::Play(self.str()?),
             _ => return None,
         })
@@ -920,7 +927,7 @@ mod tests {
         let mut slot = ControlSlot::new();
         // 10 000 packets inside one cooldown, a client tick after each.
         for i in 0..10_000 {
-            let packet = ToClient::Control { cmd: PartyControl::SeekBy(i), from: "x".into() }.encode();
+            let packet = ToClient::Control { cmd: PartyControl::Play(i.to_string()), from: "x".into() }.encode();
             let Some(ToClient::Control { cmd, from }) = ToClient::decode(&packet) else { panic!("decode") };
             slot.offer(cmd, from);
             if i == 0 {
@@ -934,9 +941,44 @@ mod tests {
         assert!(slot.take(1000 + 10 * CONTROL_GAP_MS).is_none());
         let a = got.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
         let b = got.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
-        assert_eq!((a.0, b.0), (PartyControl::SeekBy(0), PartyControl::SeekBy(9999)));
+        assert_eq!((a.0, b.0), (PartyControl::Play("0".into()), PartyControl::Play("9999".into())));
         assert_eq!(a.1, b.1);
         assert!(got.recv_timeout(std::time::Duration::from_millis(100)).is_err());
+    }
+
+    /// Quick +10 s presses inside one cooldown add up instead of replacing each other.
+    #[test]
+    fn t_sec_seeks_add_up() {
+        let mut slot = ControlSlot::new();
+        let seek = |slot: &mut ControlSlot, ms| slot.offer(PartyControl::SeekBy(ms), "x".into());
+        let mut now = 1000;
+        let mut take = |slot: &mut ControlSlot| {
+            now += CONTROL_GAP_MS;
+            slot.take(now).map(|c| c.0)
+        };
+        for ms in [10_000, 10_000, 10_000, -10_000] {
+            seek(&mut slot, ms);
+        }
+        assert_eq!(take(&mut slot), Some(PartyControl::SeekBy(20_000)));
+        // Done seeks don't count again.
+        seek(&mut slot, 10_000);
+        assert_eq!(take(&mut slot), Some(PartyControl::SeekBy(10_000)));
+        for sign in [1, -1] {
+            for _ in 0..1000 {
+                seek(&mut slot, sign * 10_000);
+            }
+            assert_eq!(take(&mut slot), Some(PartyControl::SeekBy(sign * MAX_SEEK_MS)));
+        }
+        seek(&mut slot, i64::MAX);
+        seek(&mut slot, i64::MAX);
+        assert_eq!(take(&mut slot), Some(PartyControl::SeekBy(MAX_SEEK_MS)));
+        // Another command replaces a waiting seek, and the other way round.
+        seek(&mut slot, 10_000);
+        slot.offer(PartyControl::Next, "x".into());
+        assert_eq!(take(&mut slot), Some(PartyControl::Next));
+        slot.offer(PartyControl::Next, "x".into());
+        seek(&mut slot, 10_000);
+        assert_eq!(take(&mut slot), Some(PartyControl::SeekBy(10_000)));
     }
 
     #[test]
