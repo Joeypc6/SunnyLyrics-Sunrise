@@ -380,7 +380,7 @@ pub fn autoplay(party: Option<PartyNow>, own: Option<OwnNow>) {
             s.started = Some((p.key.clone(), now));
             s.skipped = false;
         });
-        let (title, artist, duration, start_at) = (names::clean_title(&p.title), names::clean_artist(&p.artist), p.duration_ms, now - p.position_ms);
+        let (title, artist, duration, start_at) = (names::clean_title(&p.title), names::clean_artist(&p.artist), p.duration_ms, now.saturating_sub(p.position_ms));
         spawn(move || {
             let found = match call("GET", &rules::search_url(&title, &artist), None) {
                 Ok(body) => rules::pick_track(&body, duration),
@@ -390,7 +390,7 @@ pub fn autoplay(party: Option<PartyNow>, own: Option<OwnNow>) {
                 return say("sunnylyrics.spotify.not_found", "Couldn't find this song on Spotify");
             };
             // Where the party is by the time the call lands.
-            let pos = platform::now_ms() - start_at + rules::CALL_LEAD_MS;
+            let pos = platform::now_ms().saturating_sub(start_at).saturating_add(rules::CALL_LEAD_MS);
             match call("PUT", &format!("{}/me/player/play", rules::API), Some(rules::play_body(&uri, pos))) {
                 Ok(_) => with(|s| s.message = None),
                 Err((code, ra)) => start_failed(code, ra),
@@ -421,9 +421,9 @@ pub fn autoplay(party: Option<PartyNow>, own: Option<OwnNow>) {
                 });
             } else if p.playing && o.playing && rules::needs_seek(o.position_ms, p.position_ms, now, with(|s| s.last_seek)) {
                 with(|s| s.last_seek = now);
-                let start_at = now - p.position_ms;
+                let start_at = now.saturating_sub(p.position_ms);
                 spawn(move || {
-                    let pos = platform::now_ms() - start_at + rules::CALL_LEAD_MS;
+                    let pos = platform::now_ms().saturating_sub(start_at).saturating_add(rules::CALL_LEAD_MS);
                     if let Err((code, ra)) = call("PUT", &format!("{}/me/player/seek?position_ms={}", rules::API, pos.max(0)), None) {
                         failed(code, ra);
                     }

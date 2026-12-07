@@ -196,7 +196,7 @@ pub fn shutdown() {
 
 fn song_of(np: &NowPlaying) -> Song {
     let (title, artist) = names::split_browser_title(&np.title, &np.artist);
-    let key = format!("{}|{}|{}", names::key(&names::clean_artist(&artist)), names::key(&names::clean_title(&title)), (np.duration_ms + 1000) / 2000);
+    let key = format!("{}|{}|{}", names::key(&names::clean_artist(&artist)), names::key(&names::clean_title(&title)), np.duration_ms.saturating_add(1000) / 2000);
     Song { title, artist, album: np.album.trim().to_string(), duration_ms: np.duration_ms, app: np.app.clone(), key }
 }
 
@@ -267,7 +267,7 @@ fn step(cfg: &EngineCfg) {
                         sample.sampled_at = e.song_since;
                     }
                     if crate::perf_on() && !changed {
-                        sync_probe(sample.predict(now) - e.clock.position(now));
+                        sync_probe(sample.predict(now).saturating_sub(e.clock.position(now)));
                     }
                     let upd = e.clock.update(&sample, now);
                     if crate::perf_on() && upd == Update::Seek {
@@ -603,7 +603,7 @@ pub fn set_word_offset(ms: i64) {
 /// The one time every style draws with: playback position + the Sync offset setting + this song's nudge + the
 /// display allowance (spec 01). HUD, world, Scene and the per-word wipe and reveal all read `Snap::lyric_time`.
 pub fn lyric_time(position: i64, offset_ms: i64, nudge: i64) -> i64 {
-    position + offset_ms + nudge + RENDER_LEAD_MS
+    position.saturating_add(offset_ms).saturating_add(nudge).saturating_add(RENDER_LEAD_MS)
 }
 
 /// What the display needs this frame.
@@ -662,7 +662,7 @@ pub fn snap(offset_ms: i64) -> Snap {
             song_age: now - e.song_since,
             position,
             lyric_time: lyric_time(position, offset_ms, nudge),
-            word_time: lyric_time(position, offset_ms, nudge) + WORD_OFFSET.load(std::sync::atomic::Ordering::Relaxed),
+            word_time: lyric_time(position, offset_ms, nudge).saturating_add(WORD_OFFSET.load(std::sync::atomic::Ordering::Relaxed)),
             playing: e.clock.playing(),
             epoch: e.epoch,
             nudge,
@@ -793,7 +793,7 @@ pub fn party_for_spotify() -> (Option<crate::spotify::PartyNow>, Option<crate::s
         if s.title.trim().is_empty() {
             return (None, None);
         }
-        let run = |pos: i64, at: i64, playing: bool, rate: f64| if playing { pos + ((now - at).max(0) as f64 * rate) as i64 } else { pos };
+        let run = |pos: i64, at: i64, playing: bool, rate: f64| if playing { pos.saturating_add((now.saturating_sub(at).max(0) as f64 * rate) as i64) } else { pos };
         let party_np = NowPlaying { title: s.title.clone(), artist: s.artist.clone(), duration_ms: s.duration_ms, ..NowPlaying::default() };
         let key = base_key(&party_np);
         let party_now = crate::spotify::PartyNow {
@@ -927,9 +927,44 @@ mod lookup_tests {
         step(cfg);
     }
 
+    /// These tests share the engine.
+    static ONE: Mutex<()> = Mutex::new(());
+
+    /// Values no decoded packet can hold, fed straight to the engine: the time arithmetic holds on its own too.
+    #[test]
+    fn t_sec_engine_extreme_times() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let cfg = EngineCfg { fetch_online: false, use_local: false, spread_plain: true, offset_ms: i64::MAX, lyrics_dir: PathBuf::new() };
+        for n in [i64::MIN, i64::MIN + 1, -1, 0, i64::MAX - 1, i64::MAX] {
+            for rate in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                shutdown();
+                party_joined("Host".into(), false);
+                let song = SongState { title: "t".into(), artist: "a".into(), album: String::new(), duration_ms: n, position_ms: n, playing: true, rate };
+                party_state("Host".into(), u16::MAX, song.clone());
+                step(&cfg);
+                with(|e| {
+                    e.media = Ok(NowPlaying { title: "t".into(), artist: "a".into(), duration_ms: n.saturating_neg(), position_ms: n, sampled_at: n, playing: true, rate: rate as f64, ..NowPlaying::default() });
+                });
+                let _ = party_for_spotify();
+                party_state("Host".into(), 2, song);
+                step(&cfg);
+                for offset in [i64::MIN, i64::MAX] {
+                    let _ = snap(offset);
+                }
+                with(|e| {
+                    e.entry = Some(Entry::Plain { text: "a\nb\nc".into(), source: Source::Lrclib });
+                    e.build(true, n);
+                });
+                let _ = host_state();
+            }
+        }
+        shutdown();
+    }
+
     /// A server changing the song over and over: one lookup at a time, and a superseded one asks nothing more.
     #[test]
     fn t_sec_song_flood_makes_one_lookup() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
         let cfg = EngineCfg { fetch_online: true, use_local: false, spread_plain: true, offset_ms: 0, lyrics_dir: PathBuf::new() };
         shutdown();
         party_joined("Host".into(), false);

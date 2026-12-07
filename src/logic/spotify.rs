@@ -157,7 +157,7 @@ pub fn pick_track(body: &str, duration_ms: i64) -> Option<String> {
     for it in items {
         let Some(uri) = it.get("uri").and_then(Value::as_str) else { continue };
         let d = it.get("duration_ms").and_then(Value::as_i64).unwrap_or(0);
-        let off = if duration_ms > 0 { (d - duration_ms).abs() } else { 0 };
+        let off = if duration_ms > 0 { d.saturating_sub(duration_ms).saturating_abs() } else { 0 };
         if duration_ms > 0 && off > 3000 {
             continue;
         }
@@ -174,7 +174,7 @@ pub fn play_body(uri: &str, position_ms: i64) -> String {
 
 /// Should we seek? Own position vs the party's, and when we last sought.
 pub fn needs_seek(own_ms: i64, party_ms: i64, now_ms: i64, last_seek_ms: i64) -> bool {
-    (own_ms - party_ms).abs() > DRIFT_MS && now_ms - last_seek_ms >= SEEK_GAP_MS
+    own_ms.abs_diff(party_ms) > DRIFT_MS as u64 && now_ms.saturating_sub(last_seek_ms) >= SEEK_GAP_MS
 }
 
 /// What a failed Web API call means for the player.
@@ -191,6 +191,17 @@ pub fn error_text(status: u16) -> (&'static str, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn t_sec_extreme_positions() {
+        let body = r#"{"tracks":{"items":[{"uri":"u","duration_ms":-9223372036854775808}]}}"#;
+        for n in [i64::MIN, i64::MIN + 1, -1, 0, 1, i64::MAX - 1, i64::MAX] {
+            let _ = pick_track(body, n);
+            for m in [i64::MIN, i64::MIN + 1, -1, 0, 1, i64::MAX - 1, i64::MAX] {
+                let _ = needs_seek(n, m, n, m);
+            }
+        }
+    }
 
     #[test]
     fn t_spo_1_pkce() {
