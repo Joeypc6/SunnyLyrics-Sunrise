@@ -31,6 +31,8 @@ static WARNED: AtomicBool = AtomicBool::new(false);
 /// Whether an offer of the hosting was open at the last tick (the panel remounts when it runs out).
 static OFFER_OPEN: AtomicBool = AtomicBool::new(false);
 
+static INVITES: Mutex<party::InviteGate> = Mutex::new(party::InviteGate::new());
+
 struct ServerIn;
 struct ClientIn;
 
@@ -98,6 +100,9 @@ impl IPayloadHandler for ClientIn {
         let mut note: Option<String> = None;
         match msg {
             ToClient::Invite { host } => {
+                if !INVITES.lock().unwrap_or_else(|e| e.into_inner()).show(&host, crate::platform::now_ms()) {
+                    return Ok(());
+                }
                 note = Some(tr("sunnylyrics.party.invite", "♪ %s started a listening party: open the Lyrics panel to join").replace("%s", &host));
                 engine::party_invite(host);
             }

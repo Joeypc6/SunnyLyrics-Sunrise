@@ -2,13 +2,42 @@
 //! host). No Sunrise types; the game side turns the outgoing list into payload sends. The server holds the truth:
 //! clients only ask to start, end, join or leave, and the host sends its song.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 pub const C2S: &str = "sunnylyrics:party_c2s";
 pub const S2C: &str = "sunnylyrics:party_s2c";
 pub const MAX_STR: usize = 200;
 const MAX_MS: i64 = 24 * 3600 * 1000;
 pub const MAX_PER_SECOND: u32 = 8;
+/// A player's new parties (each invites everyone): this many at once, then one per `START_GAP_MS`.
+const START_BURST: i64 = 2;
+const START_GAP_MS: i64 = 5000;
+/// The client shows one host's invite once per this long, and this many invites a minute in all.
+const INVITE_REPEAT_MS: i64 = 30_000;
+const INVITES_PER_MINUTE: usize = 5;
+
+/// Which invites the client shows, whatever the server sends.
+#[derive(Debug, Default)]
+pub struct InviteGate {
+    /// (time, host) of those shown in the last minute.
+    shown: VecDeque<(i64, String)>,
+}
+
+impl InviteGate {
+    pub const fn new() -> Self {
+        InviteGate { shown: VecDeque::new() }
+    }
+
+    pub fn show(&mut self, host: &str, now_ms: i64) -> bool {
+        self.shown.retain(|(at, _)| now_ms.saturating_sub(*at) < 60_000);
+        let repeat = self.shown.iter().any(|(at, h)| h == host && now_ms.saturating_sub(*at) < INVITE_REPEAT_MS);
+        if repeat || self.shown.len() >= INVITES_PER_MINUTE {
+            return false;
+        }
+        self.shown.push_back((now_ms, host.to_string()));
+        true
+    }
+}
 /// At most this many parties in the list sent to clients (the newest kept).
 pub const MAX_LISTED: usize = 32;
 
@@ -432,6 +461,8 @@ impl Party {
 pub struct Server {
     parties: Vec<Party>,
     rate: HashMap<u128, (i64, u32)>,
+    /// Per player, the time their starts so far are paid up to. Kept over End and logout.
+    starts: HashMap<u128, i64>,
 }
 
 pub type Out = Vec<(u128, ToClient)>;
@@ -452,6 +483,16 @@ impl Server {
         }
         e.1 += 1;
         e.1 <= MAX_PER_SECOND
+    }
+
+    fn may_start(&mut self, from: u128, now_ms: i64) -> bool {
+        let paid = self.starts.entry(from).or_insert(now_ms);
+        let at = (*paid).max(now_ms);
+        if at - now_ms > (START_BURST - 1) * START_GAP_MS {
+            return false;
+        }
+        *paid = at + START_GAP_MS;
+        true
     }
 
     fn state_for(p: &Party) -> Option<ToClient> {
@@ -517,7 +558,8 @@ impl Server {
             ToServer::Start => {
                 if self.parties.iter().any(|p| p.host == from) {
                     out.push((from, ToClient::Refused { reason: REFUSED_ALREADY_ON, host: cut(name) }));
-                } else {
+                } else if self.may_start(from, now_ms) {
+                    // Too soon after the last ones: dropped without a word, so Start/End toggles can't flood invites.
                     self.leave_member(from, &mut out, false);
                     let host_name = cut(name);
                     self.parties.push(Party::new(from, host_name.clone()));
@@ -946,6 +988,45 @@ mod tests {
         assert_eq!((a.0, b.0), (PartyControl::Play("0".into()), PartyControl::Play("9999".into())));
         assert_eq!(a.1, b.1);
         assert!(got.recv_timeout(std::time::Duration::from_millis(100)).is_err());
+    }
+
+    #[test]
+    fn t_sec_start_end_flood_invites_little() {
+        let mut s = Server::default();
+        let online = [1, 2];
+        let invites = |out: Out| out.iter().filter(|(_, m)| matches!(m, ToClient::Invite { .. })).count();
+        // A minute of Start/End toggles as fast as the message limit lets them through.
+        let mut n = 0;
+        for i in 0..480i64 {
+            let msg = if i % 2 == 0 { ToServer::Start } else { ToServer::End };
+            n += invites(s.handle(1, "A", msg, &online, i * 125));
+        }
+        // Two at once, then one every 5 s.
+        assert_eq!(n, 13);
+        assert_eq!(s.count(), 0, "End is never dropped");
+        // Logging out and in again doesn't reset it.
+        let mut n = 0;
+        for i in 0..100 {
+            n += invites(s.handle(3, "C", ToServer::Start, &online, 100_000 + i));
+            s.logout(3, &online);
+        }
+        assert_eq!(n, 2 * online.len());
+    }
+
+    #[test]
+    fn t_sec_invites_shown_are_capped() {
+        let shown = |hosts: &dyn Fn(i64) -> String| {
+            let mut gate = InviteGate::new();
+            (0..1000).filter(|&i| gate.show(&hosts(i), 1000 + i)).count()
+        };
+        assert_eq!(shown(&|_| "A".into()), 1);
+        assert_eq!(shown(&|i| format!("host {i}")), INVITES_PER_MINUTE);
+        // Later ones show again.
+        let mut gate = InviteGate::new();
+        assert!(gate.show("A", 0));
+        assert!(!gate.show("A", INVITE_REPEAT_MS - 1));
+        assert!(gate.show("A", INVITE_REPEAT_MS));
+        assert!(gate.show("A", 100_000));
     }
 
     /// Quick +10 s presses inside one cooldown add up instead of replacing each other.
