@@ -39,6 +39,8 @@ struct State {
     /// The party song we started (its key), when, and whether the member moved off it.
     started: Option<(String, i64)>,
     skipped: bool,
+    /// Holds a new party song back until it stays (spec 05).
+    gate: rules::StartGate,
     last_seek: i64,
     last_toggle: i64,
     retry_at: i64,
@@ -62,6 +64,7 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
         message: None,
         started: None,
         skipped: false,
+        gate: rules::StartGate::new(),
         last_seek: 0,
         last_toggle: 0,
         retry_at: 0,
@@ -363,17 +366,19 @@ pub fn autoplay(party: Option<PartyNow>, own: Option<OwnNow>) {
         with(|s| {
             s.started = None;
             s.skipped = false;
+            s.gate.forget();
         });
         return;
     };
+    let (started, skipped) = with(|s| (s.started.clone(), s.skipped));
+    let ours = started.as_ref().is_some_and(|(k, _)| *k == p.key);
+    let start = with(|s| s.gate.tick(&p.key, now, ready && !ours && p.playing));
     if !ready {
         return;
     }
-    let (started, skipped) = with(|s| (s.started.clone(), s.skipped));
-    let ours = started.as_ref().is_some_and(|(k, _)| *k == p.key);
     if !ours {
-        // A new party song: find it and start it at the party's position (once the host plays it).
-        if !p.playing {
+        // A new party song: find it and start it at the party's position, once the host plays it and has stayed on it.
+        if !start {
             return;
         }
         with(|s| {

@@ -181,6 +181,8 @@ pub fn command(method: &'static str) {
 struct Follow {
     /// The party song we started (its key) and when.
     started: Option<(String, i64)>,
+    /// Holds a new party song back until it stays.
+    gate: crate::logic::spotify::StartGate,
     busy: bool,
     last_seek: i64,
     last_toggle: i64,
@@ -189,7 +191,7 @@ struct Follow {
     polling: bool,
 }
 
-static FOLLOW: std::sync::Mutex<Follow> = std::sync::Mutex::new(Follow { started: None, busy: false, last_seek: 0, last_toggle: 0, own: None, polling: false });
+static FOLLOW: std::sync::Mutex<Follow> = std::sync::Mutex::new(Follow { started: None, gate: crate::logic::spotify::StartGate::new(), busy: false, last_seek: 0, last_toggle: 0, own: None, polling: false });
 
 fn with<R>(f: impl FnOnce(&mut Follow) -> R) -> R {
     f(&mut FOLLOW.lock().unwrap_or_else(|e| e.into_inner()))
@@ -202,7 +204,10 @@ pub fn follow_party(party: Option<crate::spotify::PartyNow>) {
     use crate::logic::spotify as rules;
     let now = crate::platform::now_ms();
     let Some(p) = party else {
-        with(|f| f.started = None);
+        with(|f| {
+            f.started = None;
+            f.gate.forget();
+        });
         return;
     };
     // Refresh Kopuz's own state in the background.
@@ -222,12 +227,17 @@ pub fn follow_party(party: Option<crate::spotify::PartyNow>) {
             });
         });
     }
-    if with(|f| f.busy) {
+    let (busy, ours, start) = with(|f| {
+        let ours = f.started.as_ref().is_some_and(|(key, _)| *key == p.key);
+        let start = f.gate.tick(&p.key, now, !f.busy && !ours && p.playing);
+        (f.busy, ours, start)
+    });
+    if busy {
         return;
     }
-    let ours = with(|f| f.started.as_ref().is_some_and(|(key, _)| *key == p.key));
     if !ours {
-        if !p.playing {
+        // Once the host plays it and has stayed on it.
+        if !start {
             return;
         }
         with(|f| {

@@ -172,6 +172,46 @@ pub fn play_body(uri: &str, position_ms: i64) -> String {
     serde_json::json!({ "uris": [uri], "position_ms": position_ms.max(0) }).to_string()
 }
 
+/// A party song must have held this long before a member's player is made to start it,
+pub const START_HOLD_MS: i64 = 750;
+/// and two starts are at least this far apart.
+pub const START_GAP_MS: i64 = 2000;
+
+/// When a member's player may start the party's song (Spotify or Kopuz): a host flipping through songs must not make
+/// every member search for and play each one.
+#[derive(Debug, Default)]
+pub struct StartGate {
+    /// The party's song, and since when it has been that one.
+    candidate: Option<(String, i64)>,
+    last_start: Option<i64>,
+}
+
+impl StartGate {
+    pub const fn new() -> Self {
+        StartGate { candidate: None, last_start: None }
+    }
+
+    /// Call on every tick with the party's song. True when it should be started now; `may_start` says a start is
+    /// wanted and possible (the player isn't on this song and isn't busy).
+    pub fn tick(&mut self, key: &str, now_ms: i64, may_start: bool) -> bool {
+        if self.candidate.as_ref().is_none_or(|(k, since)| k != key || *since > now_ms) {
+            self.candidate = Some((key.to_string(), now_ms));
+        }
+        let held = self.candidate.as_ref().is_some_and(|(_, since)| now_ms.saturating_sub(*since) >= START_HOLD_MS);
+        let spaced = self.last_start.is_none_or(|t| !(0..START_GAP_MS).contains(&now_ms.saturating_sub(t)));
+        let start = may_start && held && spaced;
+        if start {
+            self.last_start = Some(now_ms);
+        }
+        start
+    }
+
+    /// No party song: the next one has to hold again. The spacing of starts is kept.
+    pub fn forget(&mut self) {
+        self.candidate = None;
+    }
+}
+
 /// Should we seek? Own position vs the party's, and when we last sought.
 pub fn needs_seek(own_ms: i64, party_ms: i64, now_ms: i64, last_seek_ms: i64) -> bool {
     own_ms.abs_diff(party_ms) > DRIFT_MS as u64 && now_ms.saturating_sub(last_seek_ms) >= SEEK_GAP_MS
@@ -249,6 +289,60 @@ mod tests {
         let r = parse_tokens(r#"{"access_token":"B","expires_in":10}"#, Some("R"), 0).unwrap();
         assert_eq!(r.refresh, "R");
         assert!(parse_tokens(r#"{"error":"invalid_grant"}"#, Some("R"), 0).is_none());
+    }
+
+    /// A host flipping songs: no start while they flip faster than the hold, at most one per gap when slower, and the
+    /// song they stop on plays.
+    #[test]
+    fn t_sec_song_flood_starts() {
+        const TICK: i64 = 50;
+        let mut gate = StartGate::new();
+        let mut started = String::new();
+        let mut starts: Vec<(i64, String)> = Vec::new();
+        let mut now = 1_000_000;
+        // As the client does it on each tick.
+        let mut run = |key: &str, ms: i64, starts: &mut Vec<(i64, String)>| {
+            let until = now + ms;
+            while now < until {
+                if gate.tick(key, now, started != key) {
+                    started = key.to_string();
+                    starts.push((now, started.clone()));
+                }
+                now += TICK;
+            }
+        };
+        for i in 0..400 {
+            run(&format!("fast{i}"), TICK, &mut starts);
+        }
+        assert!(starts.is_empty(), "{starts:?}");
+        run("final", 10_000, &mut starts);
+        assert_eq!(starts.len(), 1);
+        assert_eq!(starts[0].1, "final");
+
+        starts.clear();
+        for i in 0..40 {
+            run(&format!("slow{i}"), START_HOLD_MS + TICK, &mut starts);
+        }
+        run("last", 10_000, &mut starts);
+        assert!(starts.windows(2).all(|w| w[1].0 - w[0].0 >= START_GAP_MS), "{starts:?}");
+        assert!(starts.len() <= 1 + (40 * (START_HOLD_MS + TICK) / START_GAP_MS) as usize, "{}", starts.len());
+        assert_eq!(starts.last().map(|s| s.1.as_str()), Some("last"));
+        assert_eq!(starts.iter().filter(|s| s.1 == "last").count(), 1);
+    }
+
+    #[test]
+    fn t_spo_7_start_hold() {
+        let mut gate = StartGate::new();
+        assert!(!gate.tick("a", 0, true));
+        assert!(!gate.tick("a", START_HOLD_MS - 1, true));
+        assert!(gate.tick("a", START_HOLD_MS, true));
+        // A flip away and back starts the hold again, also after the party's song was gone.
+        assert!(!gate.tick("b", 10_000, true));
+        assert!(!gate.tick("a", 10_100, true));
+        gate.forget();
+        assert!(!gate.tick("a", 20_000, true));
+        assert!(!gate.tick("a", 30_000, false));
+        assert!(gate.tick("a", 30_000, true));
     }
 
     #[test]
