@@ -8,6 +8,8 @@ mod unix;
 // Built everywhere so its parser is tested on every platform; used on macOS only.
 mod mac;
 
+use crate::logic::worker::Worker;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -187,14 +189,111 @@ pub enum Control {
     SeekBy(i64),
 }
 
-/// Send `c` to the current media session on a worker thread (never the game thread).
+/// Player commands waiting for the control thread; the oldest goes when they come faster than the player takes them.
+const CONTROL_QUEUE: usize = 4;
+
+type ControlJob = Box<dyn FnOnce() + Send>;
+
+/// Run a player command on the one control thread (never the game thread).
+pub fn on_control_thread(job: impl FnOnce() + Send + 'static) {
+    static WORKER: LazyLock<Worker<ControlJob>> = LazyLock::new(|| Worker::new("sunnylyrics-control", CONTROL_QUEUE, |job: ControlJob| job()));
+    WORKER.push(Box::new(job));
+}
+
+/// Send `c` to the current media session.
 pub fn control(c: Control) {
-    let _ = std::thread::Builder::new().name("sunnylyrics-control".into()).spawn(move || {
+    on_control_thread(move || {
         #[cfg(windows)]
         win::control(c);
         #[cfg(not(windows))]
         unix::control(c);
     });
+}
+
+/// How long a player command's helper process (playerctl, osascript) may take.
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) const CONTROL_LIMIT: Duration = Duration::from_secs(3);
+
+/// Wait for `child` and its output, killing it after `limit`: a hung helper must not hold a worker thread.
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn output_within(mut child: std::process::Child, limit: Duration) -> std::io::Result<std::process::Output> {
+    use std::io::{Error, ErrorKind, Read};
+    let deadline = std::time::Instant::now() + limit;
+    // Read while waiting, or a long answer would fill the pipe and stall the child.
+    let (tx, rx) = std::sync::mpsc::channel();
+    if let Some(mut out) = child.stdout.take() {
+        std::thread::Builder::new().name("sunnylyrics-pipe".into()).spawn(move || {
+            let mut buf = Vec::new();
+            let _ = out.read_to_end(&mut buf);
+            let _ = tx.send(buf);
+        })?;
+    } else {
+        drop(tx);
+    }
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Error::new(ErrorKind::TimedOut, "timed out"));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let stdout = rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).unwrap_or_default();
+    Ok(std::process::Output { status, stdout, stderr: Vec::new() })
+}
+
+/// Run a command for its effect, with nothing read or written, killing it after `limit`.
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn run_within(cmd: &mut std::process::Command, limit: Duration) {
+    use std::process::Stdio;
+    if let Ok(child) = cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+        let _ = output_within(child, limit);
+    }
+}
+
+#[cfg(test)]
+mod control_tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    /// The real control thread: 10 000 commands at once run on one thread, and only a few wait.
+    #[test]
+    fn t_sec_one_control_thread() {
+        let (done, got) = mpsc::channel();
+        let (go, gate) = mpsc::channel::<()>();
+        let (held, holding) = mpsc::channel::<()>();
+        on_control_thread(move || {
+            let _ = held.send(());
+            let _ = gate.recv();
+        });
+        holding.recv_timeout(Duration::from_secs(10)).unwrap();
+        for i in 0..10_000 {
+            let done = done.clone();
+            on_control_thread(move || {
+                let _ = done.send((i, std::thread::current().id()));
+            });
+        }
+        drop(done);
+        go.send(()).unwrap();
+        let ran: Vec<_> = (0..CONTROL_QUEUE).map(|_| got.recv_timeout(Duration::from_secs(10)).unwrap()).collect();
+        assert_eq!(ran.iter().map(|r| r.0).collect::<Vec<_>>(), (10_000 - CONTROL_QUEUE..10_000).collect::<Vec<_>>());
+        assert!(ran.iter().all(|r| r.1 == ran[0].1));
+        assert!(got.recv_timeout(Duration::from_millis(100)).is_err());
+    }
+
+    #[test]
+    fn t_sec_hung_helper_is_killed() {
+        let mut cmd = if cfg!(windows) { std::process::Command::new("ping") } else { std::process::Command::new("sleep") };
+        cmd.args(if cfg!(windows) { &["-n", "30", "127.0.0.1"][..] } else { &["30"][..] });
+        let from = std::time::Instant::now();
+        let child = cmd.stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let r = output_within(child, Duration::from_millis(300));
+        assert_eq!(r.unwrap_err().kind(), std::io::ErrorKind::TimedOut);
+        assert!(from.elapsed() < Duration::from_secs(10));
+    }
 }
 
 #[cfg(test)]

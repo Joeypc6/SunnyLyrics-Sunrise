@@ -153,7 +153,8 @@ pub fn message() -> Option<(&'static str, &'static str)> {
 
 /// The host typed a song: search Kopuz and play the first hit (the party follows the host's player).
 pub fn play_search(query: String) {
-    spawn(move || match search_and_play(&query, None) {
+    // On the one control thread: a co-host's requests reach this.
+    crate::platform::on_control_thread(move || match search_and_play(&query, None) {
         Some(_) => say("sunnylyrics.kopuz.playing", "Playing in Kopuz"),
         None if state().is_none() => say("sunnylyrics.kopuz.not_running", "Kopuz isn't running"),
         None => say("sunnylyrics.kopuz.no_match", "Kopuz found nothing for that"),

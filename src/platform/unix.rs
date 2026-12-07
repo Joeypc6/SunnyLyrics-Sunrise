@@ -124,9 +124,9 @@ pub fn control(c: super::Control) {
         super::Control::Next => "next",
         super::Control::SeekBy(ms) => {
             let secs = format!("{:.1}{}", ms.unsigned_abs() as f64 / 1000.0, if ms < 0 { "-" } else { "+" });
-            let _ = Command::new("playerctl").args(["position", &secs]).output();
+            super::run_within(Command::new("playerctl").args(["position", &secs]), super::CONTROL_LIMIT);
             return;
         }
     };
-    let _ = Command::new("playerctl").arg(arg).output();
+    super::run_within(Command::new("playerctl").arg(arg), super::CONTROL_LIMIT);
 }

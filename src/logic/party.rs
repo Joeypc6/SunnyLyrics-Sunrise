@@ -51,6 +51,42 @@ pub enum PartyControl {
     Play(String),
 }
 
+/// At least this long between two co-host requests done on the host's player.
+pub const CONTROL_GAP_MS: i64 = 300;
+
+/// Co-hosts' requests waiting on the host's client: one slot, so the latest wins however many arrive, and a cooldown
+/// between the ones done.
+#[derive(Debug, Default)]
+pub struct ControlSlot {
+    next: Option<(PartyControl, String)>,
+    last_ms: Option<i64>,
+}
+
+impl ControlSlot {
+    pub const fn new() -> Self {
+        ControlSlot { next: None, last_ms: None }
+    }
+
+    /// A request from `from` replaces the one waiting.
+    pub fn offer(&mut self, cmd: PartyControl, from: String) {
+        self.next = Some((cmd, from));
+    }
+
+    /// The request to do now, if one waits and the cooldown has passed.
+    pub fn take(&mut self, now_ms: i64) -> Option<(PartyControl, String)> {
+        if self.last_ms.is_some_and(|t| (0..CONTROL_GAP_MS).contains(&now_ms.saturating_sub(t))) {
+            return None;
+        }
+        let next = self.next.take()?;
+        self.last_ms = Some(now_ms);
+        Some(next)
+    }
+
+    pub fn clear(&mut self) {
+        self.next = None;
+    }
+}
+
 /// One member as the host and co-hosts see them: (id, name, co-host).
 pub type Member = (u128, String, bool);
 
@@ -727,6 +763,37 @@ mod tests {
         assert!(same_song("a|b|100", 200_000, "a|b|100", 201_500));
         assert!(!same_song("a|b|100", 200_000, "a|b|100", 205_000));
         assert!(!same_song("a|c|100", 200_000, "a|b|100", 200_000));
+    }
+
+    /// A hostile server's burst of Control packets: one slot, one thread, one control per cooldown.
+    #[test]
+    fn t_sec_control_burst() {
+        use crate::logic::worker::Worker;
+        use std::sync::mpsc;
+        let (done, got) = mpsc::channel();
+        let worker = Worker::new("t-control", 4, move |c: PartyControl| {
+            let _ = done.send((c, std::thread::current().id()));
+        });
+        let mut slot = ControlSlot::new();
+        // 10 000 packets inside one cooldown, a client tick after each.
+        for i in 0..10_000 {
+            let packet = ToClient::Control { cmd: PartyControl::SeekBy(i), from: "x".into() }.encode();
+            let Some(ToClient::Control { cmd, from }) = ToClient::decode(&packet) else { panic!("decode") };
+            slot.offer(cmd, from);
+            if i == 0 {
+                worker.push(slot.take(1000).unwrap().0);
+            } else {
+                assert!(slot.take(1000 + i % CONTROL_GAP_MS).is_none());
+            }
+        }
+        // After the cooldown only the latest is left.
+        worker.push(slot.take(1000 + CONTROL_GAP_MS).unwrap().0);
+        assert!(slot.take(1000 + 10 * CONTROL_GAP_MS).is_none());
+        let a = got.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        let b = got.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+        assert_eq!((a.0, b.0), (PartyControl::SeekBy(0), PartyControl::SeekBy(9999)));
+        assert_eq!(a.1, b.1);
+        assert!(got.recv_timeout(std::time::Duration::from_millis(100)).is_err());
     }
 
     #[test]
