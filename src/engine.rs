@@ -1,4 +1,4 @@
-//! The lyrics engine: the media poller thread, lookups on their own threads, the cache, the song clock, and the
+//! The lyrics engine: the media poller thread, the lookup thread, the cache, the song clock, and the
 //! snapshot the HUD, the world labels and the panel draw from. No Sunrise types; the game side feeds it settings.
 
 use crate::logic::cache::Lru;
@@ -6,12 +6,13 @@ use crate::logic::clock::{Clock, Sample, Update};
 use crate::logic::lrc::{self, Line};
 use crate::logic::lrclib::{self, Found};
 use crate::logic::party::{self, SongState};
+use crate::logic::worker::Worker;
 use crate::logic::{local, names};
 use crate::platform::{self, MediaError, NowPlaying};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::Duration;
 
 /// Where the lyrics came from.
@@ -202,10 +203,18 @@ fn song_of(np: &NowPlaying) -> Song {
 /// Client tick: follow the media session, start lookups, retry when offline.
 pub fn tick(cfg: &EngineCfg) {
     ensure_poller();
+    step(cfg);
+}
+
+/// [`tick`] without the media poller.
+fn step(cfg: &EngineCfg) {
     let now = platform::now_ms();
-    let mut start: Option<(u64, Song)> = None;
+    let mut start: Option<(u64, Song, Duration)> = None;
     with(|e| {
-        let fresh = std::mem::take(&mut e.media_fresh) | std::mem::take(&mut e.party_fresh);
+        let from_party = std::mem::take(&mut e.party_fresh);
+        let fresh = std::mem::take(&mut e.media_fresh) | from_party;
+        // A song change the server may have caused waits a moment before it is looked up.
+        let debounce = if from_party || e.party.as_ref().is_some_and(|p| !p.is_host) { REMOTE_DEBOUNCE } else { Duration::ZERO };
         if !fresh {
             // Keep the clock running between polls; offline retries below still apply.
         } else {
@@ -213,6 +222,9 @@ pub fn tick(cfg: &EngineCfg) {
                 Err(err) => {
                     if e.song.take().is_some() || !matches!(e.status, Status::NoSong(_)) {
                         e.epoch += 1;
+                        // A lookup for the song that went is no longer wanted.
+                        e.lookup_gen += 1;
+                        e.in_flight = false;
                     }
                     e.status = Status::NoSong(err);
                     e.entry = None;
@@ -232,7 +244,7 @@ pub fn tick(cfg: &EngineCfg) {
                         e.built_for = None;
                         e.lookup_gen += 1;
                         e.set_status(Status::Searching, now);
-                        start = Some((e.lookup_gen, song));
+                        start = Some((e.lookup_gen, song, debounce));
                     } else if let Some(s) = &mut e.song {
                         // Same song: the duration may arrive late.
                         Arc::make_mut(s).duration_ms = np.duration_ms;
@@ -275,15 +287,15 @@ pub fn tick(cfg: &EngineCfg) {
             && let Some(s) = e.song.as_deref().cloned()
         {
             e.lookup_gen += 1;
-            start = Some((e.lookup_gen, s));
+            start = Some((e.lookup_gen, s, Duration::ZERO));
         }
         // A plain-lyrics setting change rebuilds the track.
         if e.entry.is_some() && e.built_for != Some(cfg.spread_plain) {
             e.build(cfg.spread_plain, now);
         }
     });
-    if let Some((generation, song)) = start {
-        lookup(generation, song, cfg.clone(), true);
+    if let Some((generation, song, delay)) = start {
+        lookup(generation, song, cfg.clone(), true, delay);
     }
 }
 
@@ -356,37 +368,61 @@ impl Engine {
     }
 }
 
-/// Look the song up on a worker thread. `use_cache` false skips the cache (Clear cache, Reload).
-/// Always on a worker thread: no file or network access on the game thread.
-fn lookup(generation: u64, song: Song, cfg: EngineCfg, use_cache: bool) {
+/// How long a song named by the server (a party's) must stay before it is looked up.
+const REMOTE_DEBOUNCE: Duration = Duration::from_millis(750);
+
+struct LookupJob {
+    generation: u64,
+    song: Song,
+    cfg: EngineCfg,
+    use_cache: bool,
+}
+
+/// One lookup thread with room for one waiting job: the latest song wins.
+static LOOKUPS: LazyLock<Worker<LookupJob>> = LazyLock::new(|| Worker::new("sunnylyrics-lookup", 1, run_lookup));
+
+/// Whether the lookup numbered `generation` is still the one wanted.
+fn current(generation: u64) -> bool {
+    engine().as_ref().is_some_and(|e| e.lookup_gen == generation)
+}
+
+/// Look the song up on the lookup thread, after `delay`. `use_cache` false skips the cache (Clear cache, Reload).
+/// Always off the game thread: no file or network access on it.
+fn lookup(generation: u64, song: Song, cfg: EngineCfg, use_cache: bool, delay: Duration) {
     with(|e| e.in_flight = true);
-    let _ = std::thread::Builder::new().name("sunnylyrics-lookup".into()).spawn(move || {
-        // Kopuz's own lyrics first when Kopuz plays the song (spec 08), then the player's files; neither is cached.
-        let local = find_kopuz(&song).or_else(|| if cfg.use_local { find_local(&cfg, &song) } else { None });
-        if local.is_none()
-            && use_cache
-            && let Some(hit) = with(|e| e.cache.get(&song.key))
-        {
-            finish(generation, Ok(hit), &cfg, &song.key, false);
-            return;
-        }
-        let result = match local {
-            Some(l) => Ok(l),
-            None if !cfg.fetch_online => Ok(Entry::OnlineOff),
-            None => fetch(&song),
-        };
-        let cacheable = matches!(&result, Ok(Entry::Synced { source: Source::Lrclib, .. } | Entry::Plain { source: Source::Lrclib, .. } | Entry::Instrumental | Entry::None));
-        finish(generation, result, &cfg, &song.key, cacheable);
-    });
+    LOOKUPS.push_after(LookupJob { generation, song, cfg, use_cache }, delay);
+}
+
+fn run_lookup(job: LookupJob) {
+    let LookupJob { generation, song, cfg, use_cache } = job;
+    if !current(generation) {
+        return;
+    }
+    // Kopuz's own lyrics first when Kopuz plays the song (spec 08), then the player's files; neither is cached.
+    let local = find_kopuz(&song).or_else(|| if cfg.use_local { find_local(&cfg, &song) } else { None });
+    if local.is_none()
+        && use_cache
+        && let Some(hit) = with(|e| e.cache.get(&song.key))
+    {
+        finish(generation, Ok(hit), &cfg, &song.key, false);
+        return;
+    }
+    let result = match local {
+        Some(l) => Ok(l),
+        None if !cfg.fetch_online => Ok(Entry::OnlineOff),
+        None => fetch(&song, &|| current(generation)),
+    };
+    let cacheable = matches!(&result, Ok(Entry::Synced { source: Source::Lrclib, .. } | Entry::Plain { source: Source::Lrclib, .. } | Entry::Instrumental | Entry::None));
+    finish(generation, result, &cfg, &song.key, cacheable);
 }
 
 fn finish(generation: u64, result: Result<Entry, String>, cfg: &EngineCfg, key: &str, cache: bool) {
     let now = platform::now_ms();
     with(|e| {
-        e.in_flight = false;
         if e.lookup_gen != generation {
             return;
         }
+        e.in_flight = false;
         match result {
             Ok(entry) => {
                 if cache {
@@ -439,8 +475,9 @@ enum Ask {
 /// LRCLIB: exact `get` (original names, then cleaned), then `search` with the cleaned names, then free text
 /// ("artist title"), then the same two with accents folded ("Karataş" → "Karatas") when that differs. Many non-English
 /// records are filed under another spelling or script, or as "Artist - Title". Any transport or server error with
-/// nothing found is an error (offline).
-fn fetch(song: &Song) -> Result<Entry, String> {
+/// nothing found is an error (offline). `wanted` is asked before every request: a lookup for a song that has since
+/// changed stops there.
+fn fetch(song: &Song, wanted: &dyn Fn() -> bool) -> Result<Entry, String> {
     let ua = lrclib::user_agent();
     let (ct, ca) = (names::clean_title(&song.title), names::clean_artist(&song.artist));
     let video = names::is_video_title(&song.title) || crate::logic::apps::is_browser(&song.app);
@@ -462,7 +499,10 @@ fn fetch(song: &Song) -> Result<Entry, String> {
     let mut error = None;
     let mut plain = None;
     for (url, ask) in urls {
-        match platform::http_get(&url, &ua, Duration::from_secs(8)) {
+        if !wanted() {
+            return Err("superseded".into());
+        }
+        match http(&url, &ua) {
             Ok(r) if r.status == 200 => {
                 let found = match (ask, video) {
                     (Ask::Get, _) => lrclib::parse_get(&r.body),
@@ -497,6 +537,17 @@ fn fetch(song: &Song) -> Result<Entry, String> {
     }
 }
 
+#[cfg(not(test))]
+fn http(url: &str, user_agent: &str) -> Result<platform::Response, String> {
+    platform::http_get(url, user_agent, Duration::from_secs(8))
+}
+
+/// Tests never reach the network.
+#[cfg(test)]
+fn http(url: &str, _user_agent: &str) -> Result<platform::Response, String> {
+    lookup_tests::mock_http(url)
+}
+
 /// Panel: empty the cache and look the song up again.
 pub fn clear_cache(cfg: &EngineCfg) {
     let again = with(|e| {
@@ -504,7 +555,7 @@ pub fn clear_cache(cfg: &EngineCfg) {
         e.relookup()
     });
     if let Some((g, s)) = again {
-        lookup(g, s, cfg.clone(), false);
+        lookup(g, s, cfg.clone(), false, Duration::ZERO);
     }
 }
 
@@ -512,7 +563,7 @@ pub fn clear_cache(cfg: &EngineCfg) {
 pub fn reload(cfg: &EngineCfg) {
     let again = with(|e| e.relookup());
     if let Some((g, s)) = again {
-        lookup(g, s, cfg.clone(), true);
+        lookup(g, s, cfg.clone(), true, Duration::ZERO);
     }
 }
 
@@ -820,5 +871,104 @@ pub fn test_snap(song: bool) -> Snap {
         own_synced: false,
         palette: None,
         art: None,
+    }
+}
+
+#[cfg(test)]
+mod lookup_tests {
+    use super::*;
+    use crate::logic::party::ToClient;
+    use std::sync::Condvar;
+    use std::sync::atomic::AtomicUsize;
+    use std::time::Instant;
+
+    /// Every URL asked for, in order.
+    static CALLS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static NOW: AtomicUsize = AtomicUsize::new(0);
+    static MOST: AtomicUsize = AtomicUsize::new(0);
+    /// While true, requests wait.
+    static HOLD: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+
+    pub fn mock_http(url: &str) -> Result<platform::Response, String> {
+        let n = NOW.fetch_add(1, Ordering::SeqCst) + 1;
+        MOST.fetch_max(n, Ordering::SeqCst);
+        CALLS.lock().unwrap().push(url.to_string());
+        let mut held = HOLD.0.lock().unwrap();
+        while *held {
+            held = HOLD.1.wait(held).unwrap();
+        }
+        NOW.fetch_sub(1, Ordering::SeqCst);
+        Ok(platform::Response { status: 404, body: String::new(), retry_after: None })
+    }
+
+    fn hold(on: bool) {
+        *HOLD.0.lock().unwrap() = on;
+        HOLD.1.notify_all();
+    }
+
+    fn calls() -> Vec<String> {
+        CALLS.lock().unwrap().clone()
+    }
+
+    fn wait_until(what: &str, f: impl Fn() -> bool) {
+        let from = Instant::now();
+        while !f() {
+            assert!(from.elapsed() < Duration::from_secs(30), "waited for {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// A party State packet for a song, as the server sends it.
+    fn receive(title: &str, cfg: &EngineCfg) {
+        let song = SongState { title: title.into(), artist: "Band".into(), album: String::new(), duration_ms: 200_000, position_ms: 0, playing: true, rate: 1.0 };
+        let packet = ToClient::State { host: "Host".into(), members: 2, song }.encode();
+        let Some(ToClient::State { host, members, song }) = ToClient::decode(&packet) else { panic!("decode") };
+        party_state(host, members, song);
+        step(cfg);
+    }
+
+    /// A server changing the song over and over: one lookup at a time, and a superseded one asks nothing more.
+    #[test]
+    fn t_sec_song_flood_makes_one_lookup() {
+        let cfg = EngineCfg { fetch_online: true, use_local: false, spread_plain: true, offset_ms: 0, lyrics_dir: PathBuf::new() };
+        shutdown();
+        party_joined("Host".into(), false);
+
+        // 1 000 changes in a row: the debounce lets only the last one be looked up.
+        for i in 0..1000 {
+            receive(&format!("flood{i}x"), &cfg);
+        }
+        assert!(LOOKUPS.waiting() <= 1);
+        wait_until("the lookup", || !with(|e| e.in_flight));
+        let flood = calls();
+        assert!(!flood.is_empty() && flood.len() <= 6, "{flood:?}");
+        assert!(flood.iter().all(|u| u.contains("flood999x")), "{flood:?}");
+
+        // The song changes while a request is out: the old lookup makes no further request.
+        CALLS.lock().unwrap().clear();
+        hold(true);
+        receive("first", &cfg);
+        wait_until("the first request", || calls().len() == 1);
+        for i in 0..1000 {
+            receive(&format!("later{i}x"), &cfg);
+        }
+        std::thread::sleep(REMOTE_DEBOUNCE + Duration::from_millis(200));
+        assert_eq!(calls().len(), 1, "one lookup in flight");
+        hold(false);
+        wait_until("the last lookup", || !with(|e| e.in_flight));
+        let seen = calls();
+        assert!(seen[0].contains("first"));
+        assert!(seen.len() > 1 && seen[1..].iter().all(|u| u.contains("later999x")), "{seen:?}");
+        assert_eq!(MOST.load(Ordering::SeqCst), 1);
+
+        // The party's song going away cancels the lookup waiting for it.
+        CALLS.lock().unwrap().clear();
+        receive("gone", &cfg);
+        receive("", &cfg);
+        assert!(!with(|e| e.in_flight));
+        std::thread::sleep(REMOTE_DEBOUNCE + Duration::from_millis(200));
+        assert!(calls().is_empty());
+        assert!(matches!(snap(0).status, Status::NoSong(_)));
+        shutdown();
     }
 }

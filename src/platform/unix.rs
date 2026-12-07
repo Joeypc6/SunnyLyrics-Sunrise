@@ -58,7 +58,8 @@ pub fn request(req: &super::Request) -> Result<Response, String> {
     // The temporary pipe closes before curl sends the request. Config and error
     // output stay out of the process arguments, environment, and diagnostics.
     let config_result = write_request_config(BufWriter::new(child.stdin.take().expect("piped curl stdin")), req);
-    let out = child.wait_with_output().map_err(|error| format!("Could not read curl response: {error}"))?;
+    // curl gives up by itself after `--max-time`; one that doesn't is killed.
+    let out = super::output_within(child, std::time::Duration::from_secs(10)).map_err(|error| format!("Could not read curl response: {error}"))?;
     config_result.map_err(|error| format!("Could not write curl request: {error}"))?;
     if !out.status.success() {
         return Err(format!("curl request failed ({})", out.status));
