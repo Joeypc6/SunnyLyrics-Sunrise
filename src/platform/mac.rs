@@ -33,7 +33,11 @@ return out"#;
 static LAST_APP: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn poll_media() -> Result<NowPlaying, MediaError> {
-    let out = Command::new("osascript").args(["-e", SCRIPT]).output().map_err(|_| MediaError::Unsupported("Sunny Lyrics could not run osascript to see your music player."))?;
+    // A player that doesn't answer is "nothing playing"; only a failure to run osascript is unsupported.
+    let out = super::read_within(Command::new("osascript").args(["-e", SCRIPT]), super::CONTROL_LIMIT).map_err(|e| match e.kind() {
+        std::io::ErrorKind::TimedOut => MediaError::Nothing,
+        _ => MediaError::Unsupported("Sunny Lyrics could not run osascript to see your music player."),
+    })?;
     if !out.status.success() {
         // Usually the Automation permission was refused.
         return Err(MediaError::Unsupported("Allow Minecraft to control Spotify or Music in System Settings > Privacy & Security > Automation."));

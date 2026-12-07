@@ -21,7 +21,11 @@ pub fn poll_media() -> Result<NowPlaying, MediaError> {
     if let Some(p) = players {
         cmd.args(["-p", p]);
     }
-    let out = cmd.args(["metadata", "--format", fmt]).output().map_err(|_| MediaError::Unsupported("Install playerctl so Sunny Lyrics can see your music player."))?;
+    // A player that doesn't answer is "nothing playing"; only a missing playerctl is unsupported.
+    let out = super::read_within(cmd.args(["metadata", "--format", fmt]), super::CONTROL_LIMIT).map_err(|e| match e.kind() {
+        io::ErrorKind::TimedOut => MediaError::Nothing,
+        _ => MediaError::Unsupported("Install playerctl so Sunny Lyrics can see your music player."),
+    })?;
     if !out.status.success() {
         return Err(MediaError::Nothing);
     }

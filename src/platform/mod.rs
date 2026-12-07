@@ -210,7 +210,7 @@ pub fn control(c: Control) {
     });
 }
 
-/// How long a player command's helper process (playerctl, osascript) may take.
+/// How long a media helper process (playerctl, osascript) may take.
 #[cfg_attr(windows, allow(dead_code))]
 pub(crate) const CONTROL_LIMIT: Duration = Duration::from_secs(3);
 
@@ -230,6 +230,8 @@ pub(crate) fn output_within(mut child: std::process::Child, limit: Duration) -> 
     } else {
         drop(tx);
     }
+    // The answer ends when the child exits, so a quick one is not kept waiting (no pipe: returns at once).
+    let read = rx.recv_timeout(limit);
     let status = loop {
         if let Some(status) = child.try_wait()? {
             break status;
@@ -239,10 +241,18 @@ pub(crate) fn output_within(mut child: std::process::Child, limit: Duration) -> 
             let _ = child.wait();
             return Err(Error::new(ErrorKind::TimedOut, "timed out"));
         }
-        std::thread::sleep(Duration::from_millis(10));
+        std::thread::sleep(Duration::from_millis(2));
     };
-    let stdout = rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())).unwrap_or_default();
+    let stdout = read.unwrap_or_default();
     Ok(std::process::Output { status, stdout, stderr: Vec::new() })
+}
+
+/// Run a command and read what it prints, killing it after `limit` (an `ErrorKind::TimedOut` error). A command that
+/// can't be started gives another kind of error.
+#[cfg_attr(windows, allow(dead_code))]
+pub(crate) fn read_within(cmd: &mut std::process::Command, limit: Duration) -> std::io::Result<std::process::Output> {
+    use std::process::Stdio;
+    output_within(cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()?, limit)
 }
 
 /// Run a command for its effect, with nothing read or written, killing it after `limit`.
@@ -282,6 +292,16 @@ mod control_tests {
         assert_eq!(ran.iter().map(|r| r.0).collect::<Vec<_>>(), (10_000 - CONTROL_QUEUE..10_000).collect::<Vec<_>>());
         assert!(ran.iter().all(|r| r.1 == ran[0].1));
         assert!(got.recv_timeout(Duration::from_millis(100)).is_err());
+    }
+
+    #[test]
+    fn t_sec_helper_output_is_read() {
+        // More than a pipe holds, so it has to be read while the child runs.
+        let mut cmd = if cfg!(windows) { std::process::Command::new("cmd") } else { std::process::Command::new("sh") };
+        cmd.args(if cfg!(windows) { ["/c", "for /L %i in (1,1,20000) do @echo 0123456789"] } else { ["-c", "i=0; while [ $i -lt 20000 ]; do echo 0123456789; i=$((i+1)); done"] });
+        let out = read_within(&mut cmd, Duration::from_secs(60)).unwrap();
+        assert!(out.status.success());
+        assert!(out.stdout.len() >= 200_000, "{}", out.stdout.len());
     }
 
     #[test]

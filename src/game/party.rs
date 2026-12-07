@@ -163,6 +163,11 @@ static CONTROLS: Mutex<party::ControlSlot> = Mutex::new(party::ControlSlot::new(
 
 /// Client tick: do the co-hosts' latest request on our player, at most one per cooldown.
 fn run_controls(host: &mut dyn ClientHost) {
+    // Only a host does them: one still waiting when the party ends or passes on is dropped.
+    if !engine::is_host() {
+        CONTROLS.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        return;
+    }
     let todo = CONTROLS.lock().unwrap_or_else(|e| e.into_inner()).take(crate::platform::now_ms());
     let Some((cmd, from)) = todo else { return };
     use crate::platform::Control;
