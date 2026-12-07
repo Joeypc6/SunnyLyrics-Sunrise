@@ -1,4 +1,4 @@
-//! The lyrics engine: the media poller thread, the lookup thread, the cache, the song clock, and the
+//! The lyrics engine: the media poller thread, the two lookup threads, the cache, the song clock, and the
 //! snapshot the HUD, the world labels and the panel draw from. No Sunrise types; the game side feeds it settings.
 
 use crate::logic::cache::Lru;
@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Where the lyrics came from.
 #[derive(Clone, Debug, PartialEq)]
@@ -376,44 +376,54 @@ struct LookupJob {
     song: Song,
     cfg: EngineCfg,
     use_cache: bool,
+    /// The network is not asked before this.
+    online_from: Instant,
 }
 
-/// One lookup thread with room for one waiting job: the latest song wins.
-static LOOKUPS: LazyLock<Worker<LookupJob>> = LazyLock::new(|| Worker::new("sunnylyrics-lookup", 1, run_lookup));
+/// A lookup in two stages, each one thread with room for one waiting song (the latest wins): first what is on this
+/// computer (Kopuz, the player's files, the cache), so a slow request never delays it, then the network.
+static LOCAL: LazyLock<Worker<LookupJob>> = LazyLock::new(|| Worker::new("sunnylyrics-lookup", 1, run_local));
+static ONLINE: LazyLock<Worker<LookupJob>> = LazyLock::new(|| Worker::new("sunnylyrics-lrclib", 1, run_online));
 
 /// Whether the lookup numbered `generation` is still the one wanted.
 fn current(generation: u64) -> bool {
     engine().as_ref().is_some_and(|e| e.lookup_gen == generation)
 }
 
-/// Look the song up on the lookup thread, after `delay`. `use_cache` false skips the cache (Clear cache, Reload).
-/// Always off the game thread: no file or network access on it.
+/// Look the song up, asking the network after `delay` at the soonest. `use_cache` false skips the cache (Clear cache,
+/// Reload). Always off the game thread: no file or network access on it.
 fn lookup(generation: u64, song: Song, cfg: EngineCfg, use_cache: bool, delay: Duration) {
     with(|e| e.in_flight = true);
-    LOOKUPS.push_after(LookupJob { generation, song, cfg, use_cache }, delay);
+    LOCAL.push(LookupJob { generation, song, cfg, use_cache, online_from: Instant::now() + delay });
 }
 
-fn run_lookup(job: LookupJob) {
-    let LookupJob { generation, song, cfg, use_cache } = job;
-    if !current(generation) {
+fn run_local(job: LookupJob) {
+    if !current(job.generation) {
         return;
     }
     // Kopuz's own lyrics first when Kopuz plays the song (spec 08), then the player's files; neither is cached.
-    let local = find_kopuz(&song).or_else(|| if cfg.use_local { find_local(&cfg, &song) } else { None });
-    if local.is_none()
-        && use_cache
-        && let Some(hit) = with(|e| e.cache.get(&song.key))
-    {
-        finish(generation, Ok(hit), &cfg, &song.key, false);
+    let local = find_kopuz(&job.song).or_else(|| if job.cfg.use_local { find_local(&job.cfg, &job.song) } else { None });
+    let here = match local {
+        Some(l) => Some(l),
+        None => job.use_cache.then(|| with(|e| e.cache.get(&job.song.key))).flatten().or_else(|| (!job.cfg.fetch_online).then_some(Entry::OnlineOff)),
+    };
+    match here {
+        Some(entry) => finish(job.generation, Ok(entry), &job.cfg, &job.song.key, false),
+        None => {
+            let wait = job.online_from.saturating_duration_since(Instant::now());
+            ONLINE.push_after(job, wait);
+        }
+    }
+}
+
+fn run_online(job: LookupJob) {
+    let generation = job.generation;
+    if !current(generation) {
         return;
     }
-    let result = match local {
-        Some(l) => Ok(l),
-        None if !cfg.fetch_online => Ok(Entry::OnlineOff),
-        None => fetch(&song, &|| current(generation)),
-    };
-    let cacheable = matches!(&result, Ok(Entry::Synced { source: Source::Lrclib, .. } | Entry::Plain { source: Source::Lrclib, .. } | Entry::Instrumental | Entry::None));
-    finish(generation, result, &cfg, &song.key, cacheable);
+    let result = fetch(&job.song, &|| current(generation));
+    let cacheable = matches!(&result, Ok(Entry::Synced { .. } | Entry::Plain { .. } | Entry::Instrumental | Entry::None));
+    finish(generation, result, &job.cfg, &job.song.key, cacheable);
 }
 
 fn finish(generation: u64, result: Result<Entry, String>, cfg: &EngineCfg, key: &str, cache: bool) {
@@ -961,6 +971,31 @@ mod lookup_tests {
         shutdown();
     }
 
+    /// A song already looked up shows at once, while an older song's request is still out.
+    #[test]
+    fn t_sec_cached_song_does_not_wait_for_the_network() {
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let cfg = EngineCfg { fetch_online: true, use_local: false, spread_plain: true, offset_ms: 0, lyrics_dir: PathBuf::new() };
+        shutdown();
+        party_joined("Host".into(), false);
+        receive("known", &cfg);
+        wait_until("the first lookup", || !with(|e| e.in_flight));
+        CALLS.lock().unwrap().clear();
+        hold(true);
+        receive("slow", &cfg);
+        wait_until("the slow request", || calls().len() == 1);
+        receive("known", &cfg);
+        // Served from the cache while the network thread is still held.
+        wait_until("the cache hit", || matches!(snap(0).status, Status::NotFound));
+        assert!(!with(|e| e.in_flight));
+        assert_eq!(calls().len(), 1);
+        hold(false);
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(calls().len(), 1, "the superseded lookup asked nothing more");
+        assert!(matches!(snap(0).status, Status::NotFound));
+        shutdown();
+    }
+
     /// A server changing the song over and over: one lookup at a time, and a superseded one asks nothing more.
     #[test]
     fn t_sec_song_flood_makes_one_lookup() {
@@ -969,11 +1004,13 @@ mod lookup_tests {
         shutdown();
         party_joined("Host".into(), false);
 
+        CALLS.lock().unwrap().clear();
+
         // 1 000 changes in a row: the debounce lets only the last one be looked up.
         for i in 0..1000 {
             receive(&format!("flood{i}x"), &cfg);
         }
-        assert!(LOOKUPS.waiting() <= 1);
+        assert!(LOCAL.waiting() <= 1 && ONLINE.waiting() <= 1);
         wait_until("the lookup", || !with(|e| e.in_flight));
         let flood = calls();
         assert!(!flood.is_empty() && flood.len() <= 6, "{flood:?}");
