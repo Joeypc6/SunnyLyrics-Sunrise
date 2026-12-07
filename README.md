@@ -44,8 +44,10 @@ Clean-room design by Joeypc6's team (`../spec`).
   contributors (https://github.com/sunrise-org/sunrise-launcher), PolyForm Shield 1.0.0. Behind one switch (`game/cats.rs` `CATS`).
 - Kopuz support follows Kopuz's public API description (https://github.com/Kopuz-org/kopuz, EUPL-1.2: `docs/api.md`,
   `shared/proto/proto/kopuz.proto`). No Kopuz code is included.
-- Arabic and other complex-script letter widths are measured from [GNU Unifont](https://unifoundry.com/unifont/)
-  (Roman Czyborra, Paul Hardy and contributors), as the game ships it; used under the SIL Open Font License 1.1.
+- [GNU Unifont](https://unifoundry.com/unifont/) 17.0.01 glyph metrics (Arabic and other complex-script letter widths),
+  copyright Roman Czyborra, Paul Hardy, Qianqian Fang, Andrew Miller, David Corbett, Johnnie Weaver, Jungshik Shin,
+  Luis Alejandro Gonzalez Miranda and other contributors. Dual-licensed (SIL OFL 1.1, or GNU GPL v2 or later with the
+  font embedding exception); used here under the SIL OFL 1.1. Years and details in `NOTICE`.
 
 ## Licence
 

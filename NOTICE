@@ -63,10 +63,11 @@ gain an isolated hamza (U+FE80) referencing their own hamza. No outlines changed
   zh_zcoolkuaile    ZCOOL KuaiLe, Copyright 2018 The ZCOOL KuaiLe Project Authors.
   zh_zcoolqingkehuangyou ZCOOL QingKe HuangYou, Copyright 2018 The ZCOOL QingKe HuangYou Project Authors.
 
-GNU Unifont 17.0.01 (https://unifoundry.com/unifont/).
-Copyright (C) 1998-2025 Roman Czyborra, Paul Hardy, Qianqian Fang, Andrew Miller, Johnnie Weaver, David Corbett, Nils Moskopp, Rebecca Bettencourt, et al.
+GNU Unifont 17.0.01 glyph metrics. Copyright 1998-2014 Roman Czyborra, 2007-2019 Paul Hardy, 2004-2013 Qianqian Fang,
+2013-2014 Andrew Miller, 2017-2019 David Corbett, 2018 Johnnie Weaver, Jungshik Shin, Luis Alejandro Gonzalez Miranda,
+and other contributors (individual contributors hold copyright in many glyphs). Dual-licensed under the SIL Open Font
+License 1.1 or the GNU GPL v2 or later with the font embedding exception; used here under the SIL OFL 1.1.
+  https://unifoundry.com/unifont/
   src/logic/arabic_metrics.rs holds each glyph's first ink column and ink width, measured by
   tools/make_arabic_metrics.py from the Unifont the game ships (minecraft:font/unifont.zip). No glyph bitmaps are
-  included. Unifont's fonts are dual-licensed, SIL Open Font License 1.1 or GNU GPL version 2 or later with the GNU
-  font embedding exception; this table is used under the SIL Open Font License 1.1
-  (assets/sunnylyrics/font/licenses/unifont.ofl.txt).
+  included. Licence text: assets/sunnylyrics/font/licenses/unifont.ofl.txt.
