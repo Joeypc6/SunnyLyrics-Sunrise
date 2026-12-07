@@ -70,13 +70,15 @@ impl ControlSlot {
         ControlSlot { next: None, last_ms: None }
     }
 
-    /// A request from `from` replaces the one waiting; a seek on top of a waiting seek moves by both.
+    /// A request from `from` replaces the one waiting; a seek on top of a waiting seek moves by both. A seek by nothing
+    /// is no request: seeks that cancel out are dropped.
     pub fn offer(&mut self, cmd: PartyControl, from: String) {
         let cmd = match (&self.next, cmd) {
             (Some((PartyControl::SeekBy(waiting), _)), PartyControl::SeekBy(more)) => PartyControl::SeekBy(waiting.saturating_add(more).clamp(-MAX_SEEK_MS, MAX_SEEK_MS)),
+            (_, PartyControl::SeekBy(0)) => return,
             (_, cmd) => cmd,
         };
-        self.next = Some((cmd, from));
+        self.next = (cmd != PartyControl::SeekBy(0)).then_some((cmd, from));
     }
 
     /// The request to do now, if one waits and the cooldown has passed.
@@ -972,6 +974,15 @@ mod tests {
         seek(&mut slot, i64::MAX);
         seek(&mut slot, i64::MAX);
         assert_eq!(take(&mut slot), Some(PartyControl::SeekBy(MAX_SEEK_MS)));
+        // Seeks that cancel out are dropped, and a seek by nothing replaces nothing.
+        seek(&mut slot, 10_000);
+        seek(&mut slot, -10_000);
+        assert_eq!(take(&mut slot), None);
+        slot.offer(PartyControl::Next, "x".into());
+        seek(&mut slot, 0);
+        assert_eq!(take(&mut slot), Some(PartyControl::Next));
+        seek(&mut slot, 0);
+        assert_eq!(take(&mut slot), None);
         // Another command replaces a waiting seek, and the other way round.
         seek(&mut slot, 10_000);
         slot.offer(PartyControl::Next, "x".into());
