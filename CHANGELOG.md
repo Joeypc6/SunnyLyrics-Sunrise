@@ -1,11 +1,12 @@
 # Changelog
 
-## 0.1.4 (unreleased)
+## 0.1.4 (2026-12-07)
 
-For Sunrise Dev 814d486.
+Hotfix release for Sunrise Dev 814d486.
 
+- Listening parties: hardened against malformed or flooding packets from other players (bounded queues, bounded worker threads, safe number handling).
 - Performance: the now-playing card's background and colour swatch are drawn from one cached picture instead of dozens of fills. Above GUI scale 1, the swatch's slanted band edges can sit a pixel differently.
-- Listening parties: hardened against malformed or flooding packets from other players (bounded queues, bounded worker threads, safe number handling); GNU Unifont credit added.
+- GNU Unifont credit added.
 
 ## 0.1.3 (2026-12-07)
 
