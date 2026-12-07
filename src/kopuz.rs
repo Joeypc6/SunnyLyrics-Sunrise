@@ -3,6 +3,7 @@
 //! thread with a short timeout, never on the game thread.
 
 use crate::logic::kopuz::{self as k, State, Step};
+use crate::logic::worker::Worker;
 use std::io::{Read, Write};
 use std::time::Duration;
 
@@ -151,14 +152,19 @@ pub fn message() -> Option<(&'static str, &'static str)> {
     m.filter(|m| crate::platform::now_ms() - m.2 < 8000).map(|m| (m.0, m.1))
 }
 
-/// The host typed a song: search Kopuz and play the first hit (the party follows the host's player).
-pub fn play_search(query: String) {
-    // On the one control thread: a co-host's requests reach this.
-    crate::platform::on_control_thread(move || match search_and_play(&query, None) {
+/// Typed song searches, a co-host's among them, on their own thread with room for one waiting (the latest wins):
+/// they never share a queue with the player's own keys.
+static SEARCHES: std::sync::LazyLock<Worker<String>> = std::sync::LazyLock::new(|| {
+    Worker::new("sunnylyrics-kopuz-search", 1, |query: String| match search_and_play(&query, None) {
         Some(_) => say("sunnylyrics.kopuz.playing", "Playing in Kopuz"),
         None if state().is_none() => say("sunnylyrics.kopuz.not_running", "Kopuz isn't running"),
         None => say("sunnylyrics.kopuz.no_match", "Kopuz found nothing for that"),
-    });
+    })
+});
+
+/// The host typed a song: search Kopuz and play the first hit (the party follows the host's player).
+pub fn play_search(query: String) {
+    SEARCHES.push(query);
 }
 
 /// Seek Kopuz by `delta_ms` from where it is.

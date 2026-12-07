@@ -10,7 +10,9 @@ use windows::Web::Http::Filters::{HttpBaseProtocolFilter, HttpCacheReadBehavior,
 use windows::Storage::Streams::UnicodeEncoding;
 use windows::Web::Http::{HttpClient, HttpMethod, HttpRequestMessage, HttpStringContent};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
-use windows::core::HSTRING;
+use windows::core::{HSTRING, RuntimeType};
+use windows_future::{AsyncStatus, IAsyncOperation};
+use std::time::{Duration, Instant};
 
 thread_local! {
     /// The song whose art we read last, its palette and pixels, and how many reads are left (Spotify sets the art
@@ -30,6 +32,27 @@ fn com() {
             c.set(true);
         }
     });
+}
+
+/// How long a call into the media session may take.
+const MEDIA_LIMIT: Duration = Duration::from_secs(3);
+
+fn soon() -> Instant {
+    Instant::now() + MEDIA_LIMIT
+}
+
+/// The result of `op` if it comes by `deadline`; else it is cancelled and left behind, so that a hung media app can't
+/// hold the thread (WinRT's own `join` waits for ever).
+fn within<T: RuntimeType + 'static>(op: windows::core::Result<IAsyncOperation<T>>, deadline: Instant) -> Option<T> {
+    let op = op.ok()?;
+    while op.Status().ok()? == AsyncStatus::Started {
+        if Instant::now() >= deadline {
+            let _ = op.Cancel();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    op.GetResults().ok()
 }
 
 /// WinRT DateTime (100 ns ticks since 1601-01-01) to Unix ms.
@@ -64,13 +87,13 @@ pub fn poll_media() -> Result<NowPlaying, MediaError> {
     let manager = MANAGER.with(|m| {
         let mut m = m.borrow_mut();
         if m.is_none() {
-            *m = Manager::RequestAsync().and_then(|op| op.join()).ok();
+            *m = within(Manager::RequestAsync(), soon());
         }
         m.clone()
     });
     let Some(manager) = manager else { return Err(MediaError::Unsupported("media session manager unavailable")) };
     let session = pick_session(&manager).ok_or(MediaError::Nothing)?;
-    let props = session.TryGetMediaPropertiesAsync().and_then(|op| op.join()).map_err(|_| MediaError::Nothing)?;
+    let props = within(session.TryGetMediaPropertiesAsync(), soon()).ok_or(MediaError::Nothing)?;
     let title = props.Title().map(|s| s.to_string_lossy()).unwrap_or_default();
     if title.trim().is_empty() {
         return Err(MediaError::Nothing);
@@ -133,16 +156,16 @@ pub fn poll_media() -> Result<NowPlaying, MediaError> {
 /// The album art, shrunk to `ART_SIZE` square, as BGRA (spec 06; the card's cover). Worker thread only.
 fn art_pixels(props: &windows::Media::Control::GlobalSystemMediaTransportControlsSessionMediaProperties) -> Option<Vec<u8>> {
     use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat, BitmapTransform, ColorManagementMode, ExifOrientationMode};
-    let stream = props.Thumbnail().ok()?.OpenReadAsync().ok()?.join().ok()?;
-    let decoder = BitmapDecoder::CreateAsync(&stream).ok()?.join().ok()?;
+    let deadline = soon();
+    let stream = within(props.Thumbnail().ok()?.OpenReadAsync(), deadline)?;
+    let decoder = within(BitmapDecoder::CreateAsync(&stream), deadline)?;
     let t = BitmapTransform::new().ok()?;
     t.SetScaledWidth(super::ART_SIZE).ok()?;
     t.SetScaledHeight(super::ART_SIZE).ok()?;
-    let data = decoder
-        .GetPixelDataTransformedAsync(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Straight, &t, ExifOrientationMode::IgnoreExifOrientation, ColorManagementMode::DoNotColorManage)
-        .ok()?
-        .join()
-        .ok()?;
+    let data = within(
+        decoder.GetPixelDataTransformedAsync(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Straight, &t, ExifOrientationMode::IgnoreExifOrientation, ColorManagementMode::DoNotColorManage),
+        deadline,
+    )?;
     let px = data.DetachPixelData().ok()?;
     (px.len() == (super::ART_SIZE * super::ART_SIZE * 4) as usize).then(|| px.to_vec())
 }
@@ -188,7 +211,9 @@ pub fn request(req: &super::Request) -> Result<Response, String> {
 /// Skip back, toggle play/pause or skip ahead in the current session. Worker thread only.
 pub fn control(c: super::Control) {
     com();
-    let Ok(manager) = Manager::RequestAsync().and_then(|op| op.join()) else { return };
+    // One limit for the whole command: the next one is never held longer.
+    let deadline = soon();
+    let Some(manager) = within(Manager::RequestAsync(), deadline) else { return };
     let Some(session) = pick_session(&manager) else { return };
     let op = match c {
         super::Control::Previous => session.TrySkipPreviousAsync(),
@@ -214,5 +239,25 @@ pub fn control(c: super::Control) {
             session.TryChangePlaybackPositionAsync(to)
         }
     };
-    let _ = op.and_then(|op| op.join());
+    let _ = within(op, deadline);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn t_sec_hung_media_call_is_abandoned() {
+        com();
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let hung = IAsyncOperation::<bool>::spawn(move || {
+            let _ = held.recv_timeout(Duration::from_secs(20));
+            Ok(true)
+        });
+        let from = Instant::now();
+        assert_eq!(within(Ok(hung), from + Duration::from_millis(200)), None);
+        assert!(from.elapsed() >= Duration::from_millis(200) && from.elapsed() < Duration::from_secs(10));
+        let _ = release.send(());
+        assert_eq!(within(Ok(IAsyncOperation::ready(Ok(true))), soon()), Some(true));
+    }
 }
