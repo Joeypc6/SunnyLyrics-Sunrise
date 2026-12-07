@@ -753,7 +753,7 @@ pub fn draw(_host: &dyn ClientHost, d: &mut dyn DrawContext, cfg: &Cfg, snap: &S
         let a = (((6000 - snap.song_age) as f32) / 1000.0).clamp(0.0, 1.0);
         let name = if song.artist.is_empty() { song.title.clone() } else { format!("{} — {}", song.title, song.artist) };
         let chip = match &snap.party {
-            Some(p) if !p.is_host => format!("♪ {} · {}: {name}", super::tr("sunnylyrics.hud.party", "Party"), p.host),
+            Some(p) if p.follows() => format!("♪ {} · {}: {name}", super::tr("sunnylyrics.hud.party", "Party"), p.host),
             _ => format!("♪ {name}"),
         };
         let cs = (s * 0.75).max(0.5);
@@ -1119,7 +1119,7 @@ fn card_text(snap: &Snap, song: &Arc<crate::engine::Song>) -> (Arc<str>, Arc<str
         let time = if song.duration_ms > 0 { format!("{} / {}", mmss(snap.position), mmss(song.duration_ms)) } else { mmss(snap.position) };
         let time = if snap.playing { time } else { format!("❚❚ {time}") };
         let by = match &snap.party {
-            Some(p) if !p.is_host => format!("{} · {}", super::tr("sunnylyrics.hud.party", "Party"), p.host),
+            Some(p) if p.follows() => format!("{} · {}", super::tr("sunnylyrics.hud.party", "Party"), p.host),
             _ => song.artist.clone(),
         };
         let (t, b): (Arc<str>, Arc<str>) = (time.into(), by.into());

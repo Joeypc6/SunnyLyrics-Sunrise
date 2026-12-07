@@ -99,8 +99,39 @@ pub struct PartyClient {
     pub co_host: bool,
     /// The members (host and co-hosts see them): (id, name, co-host).
     pub member_list: Vec<party::Member>,
+    /// When the server offered us the hosting (a handover) that we haven't accepted.
+    offered_at: Option<i64>,
     /// The host's last song and the wall time it arrived.
     feed: Option<(SongState, i64)>,
+}
+
+impl PartyClient {
+    /// We listen along with another host.
+    pub fn follows(&self) -> bool {
+        !self.is_host && self.offered_at.is_none()
+    }
+
+    /// We were offered the hosting and haven't accepted it.
+    pub fn offered(&self) -> bool {
+        self.offered_at.is_some()
+    }
+
+    fn offer_open(&self, now: i64) -> bool {
+        self.offered_at.is_some_and(|at| now.saturating_sub(at) < OFFER_MS)
+    }
+}
+
+/// How long an offer of the hosting can be accepted.
+pub const OFFER_MS: i64 = 60_000;
+
+/// What became of a "you're in a party" from the server.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Joined {
+    Applied,
+    /// A handover: ours to accept.
+    Offered,
+    /// "You're the host" that this player never asked for.
+    Ignored,
 }
 
 struct Engine {
@@ -111,6 +142,8 @@ struct Engine {
     /// Every party on the server, as the server last sent it.
     parties: Arc<Vec<party::PartyInfo>>,
     invite: Option<Arc<str>>,
+    /// The player pressed Start: the server may make us host.
+    asked_to_host: bool,
     own_synced: bool,
     song: Option<Arc<Song>>,
     song_since: i64,
@@ -148,6 +181,7 @@ fn with<R>(f: impl FnOnce(&mut Engine) -> R) -> R {
         party_fresh: false,
         parties: Arc::new(Vec::new()),
         invite: None,
+        asked_to_host: false,
         own_synced: false,
         song: None,
         song_since: 0,
@@ -310,7 +344,7 @@ impl Engine {
     /// song (spec 04 "Members' timing"); everyone else follows their own player.
     fn effective_media(&mut self) -> Result<NowPlaying, MediaError> {
         self.own_synced = false;
-        let Some(p) = self.party.as_ref().filter(|p| !p.is_host) else { return self.media.clone() };
+        let Some(p) = self.party.as_ref().filter(|p| p.follows()) else { return self.media.clone() };
         let Some((s, at)) = &p.feed else { return Err(MediaError::Nothing) };
         if s.title.trim().is_empty() {
             return Err(MediaError::Nothing);
@@ -682,11 +716,11 @@ pub fn snap(offset_ms: i64) -> Snap {
             invite: e.invite.clone(),
             own_synced: e.own_synced,
             palette: match &e.party {
-                Some(p) if !p.is_host && !e.own_synced => None,
+                Some(p) if p.follows() && !e.own_synced => None,
                 _ => e.media.as_ref().ok().and_then(|m| m.palette),
             },
             art: match &e.party {
-                Some(p) if !p.is_host && !e.own_synced => None,
+                Some(p) if p.follows() && !e.own_synced => None,
                 _ => e.media.as_ref().ok().and_then(|m| m.art.clone()),
             },
         }
@@ -695,14 +729,70 @@ pub fn snap(offset_ms: i64) -> Snap {
 
 // ---- Listening party (spec 04) -----------------------------------------------------------------------------------
 
-/// The server says we're in a party (as host or member).
-pub fn party_joined(host: String, is_host: bool) {
+/// The server says we're in a party (as host or member). We only host when this player started the party or accepts
+/// the hosting: until then we send no song and take no controls.
+pub fn party_joined(host: String, is_host: bool) -> Joined {
+    let now = platform::now_ms();
     with(|e| {
+        let allowed = e.asked_to_host || e.party.as_ref().is_some_and(|p| p.is_host);
+        let outcome = match (is_host, allowed) {
+            (true, false) if e.party.is_none() => return Joined::Ignored,
+            (true, false) => Joined::Offered,
+            _ => Joined::Applied,
+        };
+        if is_host {
+            e.asked_to_host = false;
+        }
         e.invite = None;
         let (co_host, member_list) = e.party.as_ref().map_or((false, Vec::new()), |p| (p.co_host && !is_host, p.member_list.clone()));
-        e.party = Some(Arc::new(PartyClient { host, is_host, members: 1, co_host, member_list, feed: None }));
+        let offered_at = (outcome == Joined::Offered).then_some(now);
+        let is_host = is_host && outcome == Joined::Applied;
+        e.party = Some(Arc::new(PartyClient { host, is_host, members: 1, co_host, member_list, offered_at, feed: None }));
         e.party_fresh = true;
+        outcome
+    })
+}
+
+/// What this player asks of the server, noted as it is sent: Start lets it make us host; End, Leave and Join take
+/// that back, and End and Leave give up our hosting at once.
+pub fn party_asked(msg: &party::ToServer) {
+    use party::ToServer;
+    with(|e| match msg {
+        ToServer::Start => e.asked_to_host = true,
+        ToServer::Join(_) => e.asked_to_host = false,
+        ToServer::End | ToServer::Leave => {
+            e.asked_to_host = false;
+            if e.party.as_ref().is_some_and(|p| !p.follows()) {
+                e.party = None;
+                e.party_fresh = true;
+            }
+        }
+        _ => {}
     });
+}
+
+/// The server refused what we asked.
+pub fn party_refused() {
+    with(|e| e.asked_to_host = false);
+}
+
+/// Whether an offer of the hosting waits for this player.
+pub fn host_offer() -> bool {
+    let now = platform::now_ms();
+    with(|e| e.party.as_ref().is_some_and(|p| p.offer_open(now)))
+}
+
+/// The player accepts the offered hosting; false when there is none (or it ran out).
+pub fn accept_hosting(now: i64) -> bool {
+    with(|e| {
+        let Some(p) = e.party.as_mut().filter(|p| p.offer_open(now)) else { return false };
+        let p = Arc::make_mut(p);
+        p.is_host = true;
+        p.offered_at = None;
+        p.feed = None;
+        e.party_fresh = true;
+        true
+    })
 }
 
 /// The host's song, as relayed.
@@ -769,6 +859,7 @@ pub fn party_reset() {
         e.parties = Arc::new(Vec::new());
         e.party = None;
         e.invite = None;
+        e.asked_to_host = false;
         e.party_fresh = true;
     });
 }
@@ -798,7 +889,7 @@ pub fn host_state() -> SongState {
 pub fn party_for_spotify() -> (Option<crate::spotify::PartyNow>, Option<crate::spotify::OwnNow>) {
     let now = platform::now_ms();
     with(|e| {
-        let Some(p) = e.party.as_ref().filter(|p| !p.is_host) else { return (None, None) };
+        let Some(p) = e.party.as_ref().filter(|p| p.follows()) else { return (None, None) };
         let Some((s, at)) = &p.feed else { return (None, None) };
         if s.title.trim().is_empty() {
             return (None, None);
@@ -941,6 +1032,57 @@ mod lookup_tests {
     static ONE: Mutex<()> = Mutex::new(());
 
     /// Values no decoded packet can hold, fed straight to the engine: the time arithmetic holds on its own too.
+    #[test]
+    fn t_sec_host_role_needs_the_player() {
+        use crate::logic::party::ToServer;
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        shutdown();
+        // Out of nowhere: no host, so the client sends no song and takes no control (both check `is_host`).
+        assert_eq!(party_joined("Me".into(), true), Joined::Ignored);
+        assert!(!is_host() && !host_offer() && !accept_hosting(platform::now_ms()));
+        assert!(with(|e| e.party.is_none()));
+        // Our own Start allows it, once.
+        party_asked(&ToServer::Start);
+        assert_eq!(party_joined("Me".into(), true), Joined::Applied);
+        assert!(is_host());
+        // End takes the role and the permission back.
+        party_asked(&ToServer::End);
+        assert!(!is_host());
+        assert_eq!(party_joined("Me".into(), true), Joined::Ignored);
+        for taken_back in [ToServer::Leave, ToServer::Join(1)] {
+            party_asked(&ToServer::Start);
+            party_asked(&taken_back);
+            assert_eq!(party_joined("Me".into(), true), Joined::Ignored);
+        }
+        party_asked(&ToServer::Start);
+        party_refused();
+        assert_eq!(party_joined("Me".into(), true), Joined::Ignored);
+        assert!(!is_host());
+    }
+
+    #[test]
+    fn t_sec_handover_waits_for_accept() {
+        use crate::logic::party::ToServer;
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        shutdown();
+        party_joined("Host".into(), false);
+        assert_eq!(party_joined("Me".into(), true), Joined::Offered);
+        assert!(!is_host() && host_offer());
+        assert!(accept_hosting(platform::now_ms()));
+        assert!(is_host() && !host_offer());
+        // The offer runs out.
+        party_asked(&ToServer::Leave);
+        party_joined("Host".into(), false);
+        party_joined("Me".into(), true);
+        assert!(!accept_hosting(platform::now_ms() + OFFER_MS));
+        assert!(!is_host());
+        // And it ends with the party.
+        party_ended();
+        assert!(!host_offer() && !accept_hosting(platform::now_ms()));
+        assert!(!is_host());
+        shutdown();
+    }
+
     #[test]
     fn t_sec_engine_extreme_times() {
         let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());

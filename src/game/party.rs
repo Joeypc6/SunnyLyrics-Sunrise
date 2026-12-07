@@ -26,6 +26,11 @@ fn server<R>(f: impl FnOnce(&mut ServerSide) -> R) -> R {
 /// The panel must remount its buttons (the party changed while it is open).
 pub static PANEL_DIRTY: AtomicBool = AtomicBool::new(false);
 
+/// An unasked-for host role is logged once.
+static WARNED: AtomicBool = AtomicBool::new(false);
+/// Whether an offer of the hosting was open at the last tick (the panel remounts when it runs out).
+static OFFER_OPEN: AtomicBool = AtomicBool::new(false);
+
 struct ServerIn;
 struct ClientIn;
 
@@ -97,12 +102,21 @@ impl IPayloadHandler for ClientIn {
                 engine::party_invite(host);
             }
             ToClient::Joined { host, is_host } => {
-                note = Some(if is_host {
+                let text = if is_host {
                     tr("sunnylyrics.party.started", "Your listening party is on")
                 } else {
                     tr("sunnylyrics.party.joined", "Listening with %s").replace("%s", &host)
+                };
+                note = Some(match engine::party_joined(host, is_host) {
+                    engine::Joined::Applied => text,
+                    engine::Joined::Offered => tr("sunnylyrics.party.offered", "You're offered the party's hosting: open the Lyrics panel to accept"),
+                    engine::Joined::Ignored => {
+                        if !WARNED.swap(true, Ordering::Relaxed) {
+                            eprintln!("sunnylyrics: ignored a party host role this player never asked for");
+                        }
+                        return Ok(());
+                    }
                 });
-                engine::party_joined(host, is_host);
                 LAST_SENT.lock().unwrap_or_else(|e| e.into_inner()).take();
             }
             ToClient::State { host, members, song } => {
@@ -132,6 +146,7 @@ impl IPayloadHandler for ClientIn {
                 engine::party_ended();
             }
             ToClient::Refused { reason, .. } => {
+                engine::party_refused();
                 note = Some(if reason == party::REFUSED_ALREADY_ON {
                     tr("sunnylyrics.party.already_on", "You're already hosting a party")
                 } else {
@@ -155,7 +170,17 @@ pub fn server_has_party(host: &dyn ClientHost) -> bool {
 }
 
 pub fn send(host: &mut dyn ClientHost, msg: ToServer) {
+    engine::party_asked(&msg);
     let _ = host.send_payload_to_server(&PayloadId(party::C2S.into()), PayloadBytes(msg.encode()));
+}
+
+/// The panel's "Accept hosting".
+pub fn accept_hosting(host: &mut dyn ClientHost) {
+    if engine::accept_hosting(crate::platform::now_ms()) {
+        LAST_SENT.lock().unwrap_or_else(|e| e.into_inner()).take();
+        PANEL_DIRTY.store(true, Ordering::Relaxed);
+        let _ = host.set_overlay_message(Text::literal(tr("sunnylyrics.party.started", "Your listening party is on")), false);
+    }
 }
 
 /// Co-hosts' requests waiting for the client tick (which has a mutable host): the latest one only.
@@ -211,6 +236,10 @@ static LAST_SENT: Mutex<Option<(i64, String, bool, u64)>> = Mutex::new(None);
 
 /// Client tick: the host sends its song every second and at once on a change; an open panel remounts on news.
 pub fn client_tick(host: &mut dyn ClientHost, offset_ms: i64) {
+    let open = engine::host_offer();
+    if OFFER_OPEN.swap(open, Ordering::Relaxed) != open {
+        PANEL_DIRTY.store(true, Ordering::Relaxed);
+    }
     if PANEL_DIRTY.swap(false, Ordering::Relaxed) && host.mod_screen() == Some(MOD_ID) {
         super::panel::refresh(host);
     }

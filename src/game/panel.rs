@@ -375,7 +375,7 @@ fn draw_main(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenView
             let tw = d.text_width(&time);
             d.text(&time, [x + w - tw, t + 34.0], grey(), false);
             let (name, colour) = match &snap.party {
-                Some(p) if !p.is_host => (tr("sunnylyrics.panel.party_from", "Party: %s").replace("%s", &p.host), sunny() & 0xFF_FFFF),
+                Some(p) if p.follows() => (tr("sunnylyrics.panel.party_from", "Party: %s").replace("%s", &p.host), sunny() & 0xFF_FFFF),
                 _ => crate::logic::apps::app_label(&song.app),
             };
             d.fill([x, t + 35.0, 5.0, 5.0], 0xFF00_0000 | colour);
@@ -461,6 +461,7 @@ fn parties_win(screen: &ScreenView<'_>, snap: &Snap) -> (Win, usize, f32) {
     // two buttons, status), or nothing.
     let section = match &snap.party {
         Some(p) if p.is_host => 14.0 + 24.0 + 24.0 + 12.0 + member_rows(p) as f32 * ROW_H,
+        Some(p) if p.offered() => 0.0,
         Some(p) if p.co_host => 14.0 + 24.0 + 24.0 + 24.0 + 12.0,
         Some(_) => 14.0 + 24.0 + 12.0,
         None => 0.0,
@@ -540,6 +541,7 @@ fn init_parties(host: &dyn ClientHost, screen: &ScreenView<'_>, widgets: &mut dy
                 }));
             }
         }
+        Some(p) if p.offered() => {}
         Some(p) if p.co_host => {
             let value = SEARCH.lock().unwrap_or_else(|e| e.into_inner()).clone();
             let field = TextField::new([x + 1.0, sy + 14.0, w - 2.0, BTN_H], 120)
@@ -576,11 +578,16 @@ fn init_parties(host: &dyn ClientHost, screen: &ScreenView<'_>, widgets: &mut dy
     }
     let f = split(x, win.foot(), w, 3);
     let in_party = snap.party.is_some();
-    let start = button([f[0][0], f[0][1], f[0][2] + GAP + f[1][2], BTN_H], tr("sunnylyrics.panel.party_start", "Start your own party"), |h| super::party::send(h, ToServer::Start));
-    if ok {
-        widgets.add_button(start.active(!in_party));
+    let wide = [f[0][0], f[0][1], f[0][2] + GAP + f[1][2], BTN_H];
+    let start = if engine::host_offer() {
+        button(wide, tr("sunnylyrics.party.accept_host", "Accept hosting"), |h| super::party::accept_hosting(h))
     } else {
-        widgets.add_button(Button::inactive([f[0][0], f[0][1], f[0][2] + GAP + f[1][2], BTN_H], Text::literal(tr("sunnylyrics.panel.party_unavailable", "Needs the mod on the server"))));
+        button(wide, tr("sunnylyrics.panel.party_start", "Start your own party"), |h| super::party::send(h, ToServer::Start)).active(!in_party)
+    };
+    if ok {
+        widgets.add_button(start);
+    } else {
+        widgets.add_button(Button::inactive(wide, Text::literal(tr("sunnylyrics.panel.party_unavailable", "Needs the mod on the server"))));
     }
     widgets.add_button(button(f[2], tr("gui.back", "Back"), |h| show_page(h, MAIN)));
 }
@@ -677,6 +684,7 @@ fn draw_parties(host: &dyn ClientHost, d: &mut dyn DrawContext, screen: &ScreenV
                 d.text(&more, [x, sy + 62.0 + 12.0 + member_rows(p) as f32 * ROW_H], grey(), false);
             }
         }
+        Some(p) if p.offered() => {}
         Some(p) if p.co_host => {
             heading(d, [x, sy], w, &tr("sunnylyrics.panel.co_host_heading", "Co-hosting with %s").replace("%s", &p.host));
             status(d, sy + 86.0);
